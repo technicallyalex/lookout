@@ -340,7 +340,9 @@ struct LookoutTestAccess {
   checkState(GetForegroundWindow()==hoverWindow,"activate a normal desktop window for hover QA");
   SetCursorPos(outsidePanel.x,outsidePanel.y);
   dock.settings_.setValue("hideOnHover",true);dock.settings_.setValue("blurAmount",50);
-  dock.notify("Encoder overload","Hover test",true,true);
+  // The live sampler clears real encoder alerts when no encoder is overloaded.
+  // Use a synthetic alert so the hover test can isolate visibility.
+  dock.notify("Hover QA alert","Hover test",true,true);
   dock.refreshPanel();wait(250);
   GetWindowRect(target.window,&panelRect);
   const auto hoverLocal=dock.stats_->mapTo(dock.badge_,dock.stats_->rect().center());
