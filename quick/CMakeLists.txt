@@ -24,8 +24,10 @@ if(BUILD_TESTING)
  add_test(NAME lookout-transitions COMMAND lookout-transition-tests)
 
  find_package(Qt6 REQUIRED COMPONENTS QuickTest)
- add_executable(lookout-qml-tests ../tests/qml-smoke.cpp ../data/branding.qrc quick.qrc)
- target_link_libraries(lookout-qml-tests PRIVATE Qt6::QuickTest Qt6::QuickControls2)
+ add_executable(lookout-qml-tests ../tests/qml-smoke.cpp shared-preview.cpp shared-preview.hpp ../data/branding.qrc quick.qrc)
+ target_include_directories(lookout-qml-tests PRIVATE .)
+ target_compile_definitions(lookout-qml-tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+ target_link_libraries(lookout-qml-tests PRIVATE Qt6::QuickTest Qt6::QuickControls2 Qt6::Svg d3d11 dxgi dxguid)
  add_test(NAME lookout-qml COMMAND lookout-qml-tests -platform minimal:enable_fonts
           -input "${CMAKE_CURRENT_SOURCE_DIR}/../tests/qml" -o -,txt)
  set_tests_properties(lookout-qml PROPERTIES TIMEOUT 30

@@ -98,6 +98,22 @@ Item {
             failOnWarning(/.*/)
         }
 
+        function test_saveSettingsSnapshots() {
+            if (!snapshotDirectory)
+                skip("Enable snapshots in the QA runner to save settings images")
+            const settings = createTemporaryObject(settingsComponent, fixture, {width: 1440})
+            verify(settings)
+            for (let page = 0; page < settings.navigation.length; ++page) {
+                settings.page = page
+                settings.height = Math.min(fixture.height, settings.implicitHeight)
+                wait(0)
+                const path = snapshotDirectory + "/settings-" + settings.navigation[page].toLowerCase() + ".png"
+                let saved = false
+                verify(settings.grabToImage(result => { saved = result.saveToFile(path) }))
+                tryVerify(() => saved, 2000, path)
+            }
+        }
+
         function test_settingsPages() {
             const settings = createTemporaryObject(settingsComponent, fixture)
             verify(settings)

@@ -1,32 +1,36 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include "glyph-provider.hpp"
+#include "shared-preview.hpp"
+#include <QQmlContext>
 #include <QQmlEngine>
-#include <QQuickImageProvider>
+#include <QQuickItemGrabResult>
 #include <QQuickStyle>
 #include <QtQuickTest/quicktest.h>
 
-class FixtureGlyphs final : public QQuickImageProvider {
-public:
- FixtureGlyphs() : QQuickImageProvider(Image) {}
-
- QImage requestImage(const QString &, QSize *size, const QSize &requested) override
- {
-  QImage image(requested.isValid() ? requested : QSize(32, 32), QImage::Format_ARGB32);
-  image.fill(Qt::white);
-  if (size)
-   *size = image.size();
-  return image;
- }
-};
-
 class SmokeSetup final : public QObject {
  Q_OBJECT
+public:
+ Q_INVOKABLE QColor pixel(QObject *snapshot, int x, int y) const
+ {
+  const auto *result = qobject_cast<QQuickItemGrabResult *>(snapshot);
+  if (!result)
+   return {};
+  const auto image = result->image();
+  return image.valid(x, y) ? image.pixelColor(x, y) : QColor();
+ }
+
 public slots:
- void applicationAvailable() { QQuickStyle::setStyle("Fusion"); }
+ void applicationAvailable()
+ {
+  QQuickStyle::setStyle("Fusion");
+  qmlRegisterType<SharedPreview>("Lookout", 1, 0, "SharedPreview");
+ }
 
  void qmlEngineAvailable(QQmlEngine *engine)
  {
-  // The desktop test checks the real glyph provider and Windows rendering.
-  engine->addImageProvider("glyph", new FixtureGlyphs);
+  engine->addImageProvider("glyph", new Glyphs);
+  engine->rootContext()->setContextProperty("qaImage", this);
+  engine->rootContext()->setContextProperty("snapshotDirectory", qEnvironmentVariable("LOOKOUT_QA_SNAPSHOTS"));
  }
 };
 

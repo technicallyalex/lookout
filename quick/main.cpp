@@ -3,16 +3,13 @@
 #include "backdrop.hpp"
 #include "panel-transition.hpp"
 #include "updater.hpp"
+#include "glyph-provider.hpp"
 #include <QGuiApplication>
 #include <QQuickView>
 #include <QQuickItem>
 #include <QQuickGraphicsDevice>
 #include <QQmlContext>
 #include <QQmlEngine>
-#include <QRegularExpression>
-#include <QQuickImageProvider>
-#include <QSvgRenderer>
-#include <QPainter>
 #include <QLocalSocket>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -36,12 +33,6 @@
 #include <memory>
 #include <optional>
 
-class Glyphs final:public QQuickImageProvider {
-public:Glyphs():QQuickImageProvider(QQuickImageProvider::Image){}
- QImage requestImage(const QString &id,QSize *size,const QSize &requested) override{
-  const auto fields=id.split('/');const QString name=fields.value(0);static const QRegularExpression safe("^[a-z-]+$");if(!safe.match(name).hasMatch())return {};const QSize target=requested.isValid()?requested:QSize(96,96);if(size)*size=target;QImage image(target.boundedTo(QSize(512,512)),QImage::Format_ARGB32_Premultiplied);image.fill(Qt::transparent);QSvgRenderer svg(":/lookout/icons/"+QString(fields.value(2)=="dark"?"dark/":"light/")+name+".svg");QPainter p(&image);p.setRenderHint(QPainter::Antialiasing);svg.render(&p);QColor color('#'+fields.value(1));if(color.isValid()){p.setCompositionMode(QPainter::CompositionMode_SourceIn);p.fillRect(image.rect(),color);}return image;
- }
-};
 class Controller final:public QObject {
  Q_OBJECT
  Q_PROPERTY(QVariantMap scene READ scene NOTIFY changed)

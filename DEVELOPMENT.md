@@ -174,20 +174,25 @@ directories above:
 
 ```powershell
 ./tests/verify.ps1               # Incremental build and all screenless tests
-./tests/verify.ps1 -Scope Quick  # QML settings, charts, and transitions
+./tests/verify.ps1 -Scope Quick  # QML settings, overlay rendering, transitions, and updater
 ./tests/verify.ps1 -Scope Native # OBS integration, placement, and telemetry
+./tests/verify.ps1 -Scope Quick -Snapshots  # Save sample settings and overlay images
 ```
 
-These checks run without opening OBS. The QML suite loads the actual settings and
-chart components with sample data and fails on runtime warnings. Use it for
-routine control, layout, and chart changes. For visual design reviews, check only
-the changed view at the sizes and themes relevant to the change.
+Routine QA uses Qt's screenless platform. You can leave OBS open, and the tests
+do not use the desktop, mouse, or active OBS setup. The Quick suite renders the
+actual QML settings and overlay with sample data, checks rendered pixels and
+card visibility, and fails on runtime warnings. It uses a thumbnail placeholder
+in the sample scene. Each run writes JUnit reports to `build/qa/`. With
+`-Snapshots`, the same folder contains PNGs rendered from the fixtures for
+visual review.
 
-Use `./tests/verify.ps1 -Scope Desktop` after packaging when a change
-affects the live GPU thumbnail, capture exclusion, desktop blur, overlay input,
-or native window behavior. It runs the isolated Windows test harness and saves
-evidence under `build/desktop-qa/`. Game compatibility and live streaming remain
-environment-specific checks. See BUILDINFO.json for the current package details.
+After packaging changes to the live GPU thumbnail, capture exclusion, desktop
+blur, or Windows input and focus, use
+`./tests/verify.ps1 -Scope Desktop -AllowDesktopInteraction` when the desktop
+is free. This isolates OBS in a test harness but uses Windows capture and
+desktop input. It saves evidence under `build/desktop-qa/`. Game compatibility
+and live streaming remain environment-specific checks.
 
 Panel-style QA covers 270 style/mode/width/scale combinations under simulated
 OBS global font/text rules, plus gradient contrast, rounded alpha and opacity.

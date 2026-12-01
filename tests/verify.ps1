@@ -1,14 +1,25 @@
 param(
     [ValidateSet('All', 'Quick', 'Native', 'Desktop')]
     [string] $Scope = 'All',
-    [string] $ObsBin = (Join-Path $env:ProgramFiles 'obs-studio/bin/64bit')
+    [string] $ObsBin = (Join-Path $env:ProgramFiles 'obs-studio/bin/64bit'),
+    [switch] $Snapshots,
+    [switch] $AllowDesktopInteraction
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Scope -eq 'Desktop' -and !$AllowDesktopInteraction) {
+    throw 'Desktop QA uses Windows capture, focus, and mouse input. Pass -AllowDesktopInteraction when you can spare the desktop.'
+}
+if ($Snapshots -and $Scope -notin 'All', 'Quick') {
+    throw '-Snapshots requires -Scope All or Quick.'
+}
 $project = Split-Path $PSScriptRoot -Parent
 $configuration = 'RelWithDebInfo'
 $nativeBuild = Join-Path $project 'build'
 $quickBuild = Join-Path $project 'build-quick'
+$report = Join-Path $nativeBuild ('qa/' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
+New-Item -ItemType Directory -Path $report -Force | Out-Null
+Write-Host "QA results: $report"
 
 function Get-BuildCache([string] $Build) {
     $path = Join-Path $Build 'CMakeCache.txt'
@@ -41,11 +52,12 @@ function Use-ObsRuntime {
     $env:TEMP = $env:TMP = $tempDir
 }
 
-function Invoke-Checks([string] $Build, [string] $Name) {
+function Invoke-Checks([string] $Build, [string] $Name, [string] $ReportName) {
     $cache = Get-BuildCache $Build
     & $cache.CMAKE_COMMAND --build $Build --config $configuration --parallel 1
     Check-Exit "$Name build"
-    & $cache.CMAKE_CTEST_COMMAND --test-dir $Build -C $configuration --parallel 4 --output-on-failure
+    & $cache.CMAKE_CTEST_COMMAND --test-dir $Build -C $configuration --parallel 4 --output-on-failure `
+        --output-junit (Join-Path $report "$ReportName.xml")
     Check-Exit "$Name tests"
 }
 
@@ -53,12 +65,14 @@ $qaVariables = 'LOOKOUT_QUICK_QA', 'LOOKOUT_GPU_CAPTURE', 'LOOKOUT_BLUR_CAPTURE'
     'LOOKOUT_WGC_QA', 'LOOKOUT_REPLAY_QA', 'LOOKOUT_SCREENSHOT', 'LOOKOUT_OBS_ROOT'
 $previous = @{}
 foreach ($name in $qaVariables + @('PATH', 'QT_PLUGIN_PATH', 'QT_QPA_PLATFORM_PLUGIN_PATH',
-        'QML_IMPORT_PATH', 'TEMP', 'TMP', 'MSBUILDDISABLENODEREUSE')) {
+        'QML_IMPORT_PATH', 'QT_QPA_PLATFORM', 'LOOKOUT_QA_SNAPSHOTS', 'TEMP', 'TMP', 'MSBUILDDISABLENODEREUSE')) {
     $previous[$name] = [Environment]::GetEnvironmentVariable($name)
 }
 
 try {
     foreach ($name in $qaVariables) { [Environment]::SetEnvironmentVariable($name, $null) }
+    $env:LOOKOUT_QA_SNAPSHOTS = $null
+    if ($Scope -ne 'Desktop') { $env:QT_QPA_PLATFORM = 'minimal:enable_fonts' }
     $env:MSBUILDDISABLENODEREUSE = '1'
     if ($Scope -in 'All', 'Quick') {
         $cache = Get-BuildCache $quickBuild
@@ -67,11 +81,15 @@ try {
         $env:QT_PLUGIN_PATH = Join-Path $qt 'plugins'
         $env:QT_QPA_PLATFORM_PLUGIN_PATH = Join-Path $qt 'plugins/platforms'
         $env:QML_IMPORT_PATH = Join-Path $qt 'qml'
-        Invoke-Checks $quickBuild 'Qt Quick'
+        if ($Snapshots) {
+            $env:LOOKOUT_QA_SNAPSHOTS = Join-Path $report 'snapshots'
+            New-Item -ItemType Directory -Path $env:LOOKOUT_QA_SNAPSHOTS -Force | Out-Null
+        }
+        Invoke-Checks $quickBuild 'Qt Quick' 'quick'
     }
     if ($Scope -in 'All', 'Native') {
         Use-ObsRuntime
-        Invoke-Checks $nativeBuild 'OBS integration'
+        Invoke-Checks $nativeBuild 'OBS integration' 'native'
     }
     if ($Scope -eq 'Desktop') {
         Use-ObsRuntime
