@@ -17,7 +17,7 @@ An OBS plugin with customizable overlays to show the Preview, statics, graphs, a
 
 - **Live OBS thumbnail.** See what OBS is sending to your recording or stream. Show the thumbnail alongside any display mode and place it above, below, or beside your metrics.
 - **Stats, graphs, and compact icons.** Track recording, streaming, virtual camera, OBS CPU and memory usage, available disk space, estimated time until the recording drive fills, skipped frames due to encoding lag, dropped frames over the network, bitrate, and estimated replay buffer fill. Text stats share one card. Set icons and graphs independently to On, Active, or Off, and choose Off, Mini, or Full for each graph.
-- **Alerts you can act on.** Set thresholds for low recording storage, encoder overload, and dropped stream frames. Get notified about connection interruptions and when recording, streaming, or the virtual camera starts or stops. Preview alerts in settings, tune the glow on the affected card, and choose whether alerts stay until dismissed.
+- **Automatic alerts.** Get a warning when free space on the recording drive reaches your chosen percentage and a critical alert when the drive is full. lookout also monitors encoding lag and stream connection issues, and clears problem alerts when conditions recover.
 - **Make it fit your setup.** Move and resize cards, snap them to each other or the screen edges, and save layouts as presets. Follow your OBS theme or pick a color palette, then adjust chart styles, opacity, and blur. Pick Instant, Fade, Flash, Slide, Blur, or Fall for show and hide transitions. In Fall mode, cards bounce off each other and the display edges as they exit.
 - **Control it from OBS.** Customize the dock with icons or labeled buttons to show or hide panels, cycle positions and presets, or change the display mode. Assign lookout shortcuts through OBS’s built-in hotkey system.
 - **Arrange panels and fade hovered cards.** Drag the panel order list to arrange stats, alerts, icons, graphs, and the thumbnail. On the desktop, optionally fade the card under the mouse along with its glow and blur.
@@ -31,9 +31,9 @@ An OBS plugin with customizable overlays to show the Preview, statics, graphs, a
 
 ![Panels settings with thumbnail controls, individual stat toggles, and graph size selectors](docs/images/panel-settings.png)
 
-**Alerts** lets you set thresholds, preview each alert, and adjust the glow around the affected card.
+**Panels → Panel appearance** controls colors, theme, opacity, and blur. Chart detail and line style are under **Panels → Graphs**, and transitions are under **Overlay**.
 
-![Alerts settings with trigger thresholds, preview buttons, delivery options, and glow controls](docs/images/alert-settings.png)
+**Alerts** lets you set the recording drive’s low-space percentage, choose which alerts to show, and preview them. Adjust the pulse and colors under **Alerts → Glow Settings**.
 
 </details>
 

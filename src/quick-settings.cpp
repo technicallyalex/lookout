@@ -20,7 +20,7 @@ const QMap<QString, bool> switches{
  {"showBitrate",true},{"showAlertIcon",true},
  {"showInCaptures",false},{"glowEnabled",false},{"hideOnHover",false},
  {"independentCards",false},{"snapCards",true},{"snapScreen",true},
- {"storage",true},{"encoder",true},{"network",true},{"lifecycle",true},{"untilDismiss",false}
+ {"storage",true},{"encoder",true},{"network",true},{"lifecycle",true}
 };
 struct Range { double initial, minimum, maximum; };
 const QMap<QString, Range> numbers{
@@ -30,8 +30,8 @@ const QMap<QString, Range> numbers{
  {"thumbnailWidth",{320,80,800}},{"cardSpacing",{8,0,64}},{"snapDistance",{12,0,64}},
  {"backgroundOpacity",{100,0,100}},{"blurAmount",{0,0,100}},{"logoTheme",{0,0,2}},
  {"chartDetail",{0,0,1}},{"graphWindow",{60,30,900}},
- {"gib",{20,0.1,10000}},{"skip",{2,1,100}},{"networkPercent",{2,1,100}},
- {"seconds",{6,2,60}},{"glowIntensity",{100,0,200}},{"glowSpread",{24,4,64}},{"glowSpeed",{1,0.25,2}}
+ {"storageWarningPercent",{10,1,99}},
+ {"glowIntensity",{100,0,200}},{"glowSpread",{24,4,64}},{"glowSpeed",{1,0.25,2}}
 };
 const QStringList metrics{"recording","storage","streaming","encoder","camera","network","replay","cpu","memory","disk-time"};
 const QStringList designs{"obs","layered","minimal","studio","signal"};
@@ -161,7 +161,7 @@ void QuickPanelBridge::publishSettings()
  },&bindings);
  QJsonArray shortcuts;
  for(const auto key:dock.keys_)shortcuts.append(bindings.value(key).join(" / "));
- QJsonArray dockOptions,dockOrder,panelOptions,panelOrder;
+ QJsonArray dockOptions,dockOrder,dockButtonOrder,panelOptions,panelOrder;
  const auto panelOption=[&](const QString &id,const QString &label,const QString &icon){
   panelOptions.append(QJsonObject{{"id",id},{"label",label},{"icon",icon}});
  };
@@ -179,12 +179,13 @@ void QuickPanelBridge::publishSettings()
  for(const auto &option:dock.dockButtonOptions_)
   dockOptions.append(QJsonObject{{"id",option.id},{"label",option.label},{"icon",option.icon}});
  for(const auto &id:dock.dockOrder_)dockOrder.append(id);
+ for(const auto &id:dock.dockButtonOrder_)dockButtonOrder.append(id);
  QPalette obsPalette=QApplication::palette();
  if((obsPalette.color(QPalette::Window).lightness()<128)!=obs_frontend_is_theme_dark())
   obsPalette.setColor(QPalette::Window,obs_frontend_is_theme_dark()?QColor("#25272b"):QColor("#f1f2f4"));
  const QJsonObject state{{"values",values},{"monitors",monitors},{"presets",presets},{"shortcuts",shortcuts},
   {"statLabels",statLabels},
-  {"dockOptions",dockOptions},{"dockOrder",dockOrder},{"dockLabels",dock.dockShowsLabels()},
+  {"dockOptions",dockOptions},{"dockOrder",dockOrder},{"dockButtonOrder",dockButtonOrder},{"dockLabels",dock.dockShowsLabels()},
   {"panelOptions",panelOptions},{"panelOrder",panelOrder},
   {"panelOrderCustomized",dock.settings_.contains("panelOrder")},
   {"editing",dock.editMode_},{"hasAlerts",dock.alertActive_ || dock.sessionNotice_},
@@ -325,11 +326,6 @@ void QuickPanelBridge::settingsCommand(const QJsonObject &message)
    if(value.toBool() && (key=="showBitrate" || key.startsWith("iconVisible/")))
     dock.metricsVisible_=true;
    dock.resetAlertRule(key);
-   if(key=="untilDismiss"){
-    if(value.toBool())dock.dismiss_.stop();
-    else if(dock.alertActive_ || dock.sessionNotice_)
-     dock.dismiss_.start(settings.value("seconds",6).toInt()*1000);
-   }
   }
   else if(numbers.contains(key) && value.isDouble()){
    if(key=="logoTheme" && panelDesign()=="obs")return;
@@ -346,7 +342,7 @@ void QuickPanelBridge::settingsCommand(const QJsonObject &message)
     settings.setValue("customThumbnailWidth",std::max(80,qRound(320*scale)-16));
     dock.applyCustomSize();
    }else{
-    settings.setValue(key,key=="gib" || key=="glowSpeed"?QVariant(number):QVariant(int(number)));
+    settings.setValue(key,key=="glowSpeed"?QVariant(number):QVariant(int(number)));
     if(key=="thumbnailPosition" && int(number)<2 && settings.contains("panelOrder")){
      auto order=dock.panelOrder();order.removeAll("thumbnail");
      if(int(number)==0)order.prepend("thumbnail");else order.append("thumbnail");
@@ -355,7 +351,7 @@ void QuickPanelBridge::settingsCommand(const QJsonObject &message)
     if(key=="monitor" || key=="corner" || key=="offsetX" || key=="offsetY")
      settings.setValue("customPosition",false);
     if(key=="panelWidth" || key=="thumbnailWidth")dock.rememberCustomSize();
-    if(key=="gib")dock.storageAlarm_=dock.storageFull_=false;
+    if(key=="storageWarningPercent")dock.updateStorageAlert();
     if(key=="logoTheme")dock.updateBranding(true);
    }
   }else return;

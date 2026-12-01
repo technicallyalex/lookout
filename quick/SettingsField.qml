@@ -28,6 +28,7 @@ RowLayout {
         spacing: 2
         Label {
             Layout.fillWidth: true
+            visible: text.length > 0
             text: field.spec.label || ""
             font.bold: !!field.spec.heading
             wrapMode: Text.WordWrap
@@ -164,7 +165,7 @@ RowLayout {
     }
     Button {
         objectName: field.spec.transitionPreview ? "transitionPreview" : "alertPreview"
-        visible: field.spec.kind === "preview" || !!field.spec.thumbnailPreview || !!field.spec.transitionPreview
+        visible: field.spec.kind === "preview" || !!field.spec.alertPreview || !!field.spec.thumbnailPreview || !!field.spec.transitionPreview
         enabled: !field.spec.transitionPreview || !field.state.transitionPreview
         Layout.preferredWidth: 92
         readonly property bool stopping: !!field.spec.thumbnailPreview && !!field.state.thumbnailAlertPreview

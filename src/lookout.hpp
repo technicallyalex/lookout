@@ -41,25 +41,27 @@ private:
  bool quickVisible_=false;
  enum DockAction { DockShowPanels, DockHidePanels, DockDisablePanels, DockThumbnail, DockMetrics,
                    DockCapture, DockCorners, DockPresets, DockDismissAlerts, DockResetPosition,
-                   DockSettings, DockDisplayMode };
+                   DockSettings, DockPanels, DockTextStats, DockHover };
  struct DockButton { const char *id,*label,*icon; DockAction action; bool defaultVisible; };
  static constexpr DockButton dockButtonOptions_[] = {
   {"showPanels","Show panels","show",DockShowPanels,true},
   {"hidePanels","Hide panels","hide",DockHidePanels,true},
   {"cycleDefaultPositions","Cycle anchor corners","layout",DockCorners,true},
   {"cyclePositionPresets","Cycle saved positions","replay",DockPresets,true},
-  {"displayMode","Display mode","stats",DockDisplayMode,true},
+  {"panelControls","Panels","stats",DockPanels,true},
   {"lookoutSettings","Settings","settings",DockSettings,true},
-  {"toggleThumbnail","Toggle thumbnail","thumbnail",DockThumbnail,false},
-  {"toggleMetrics","Toggle Stats","graphs",DockMetrics,false},
-  {"toggleCaptureVisibility","Toggle visibility in recordings and streams","capture",DockCapture,false},
+  {"toggleThumbnail","Show thumbnail","thumbnail",DockThumbnail,false},
+  {"toggleTextStats","Show text stats","graphs",DockTextStats,false},
+  {"toggleCaptureVisibility","Include in recordings and streams","capture",DockCapture,false},
+  {"toggleHover","Fade hovered panel","hide",DockHover,false},
   {"dismissAlerts","Dismiss alerts","dismiss-alerts",DockDismissAlerts,false},
   {"resetPanelPosition","Reset panel position","reset-position",DockResetPosition,false},
   {"disablePanels","Disable panels and alerts","power",DockDisablePanels,false}
  };
  QMap<QString,QPushButton*> dockButtons_;
- QStringList dockOrder_;
+ QStringList dockOrder_, dockButtonOrder_;
  static QStringList defaultDockOrder();
+ QStringList completeDockOrder(const QStringList &order) const;
  void applyDockOrder(const QStringList &order);
  void editDockOrder(const QString &id,const QString &operation,int target=-1);
  bool dockShowsLabels() const;
@@ -69,7 +71,11 @@ private:
  static void event(obs_frontend_event, void *);
  static void hotkey(void *, obs_hotkey_id, obs_hotkey_t *, bool);
  void tick();
- void notify(const QString &, const QString &, bool critical = false);
+ void notify(const QString &, const QString &, bool critical = false, bool ongoing = false);
+ void clearAlert(const QString &title);
+ void syncActiveAlerts();
+ void updateStorageAlert();
+ double storageWarningPercent() const;
  void place(QWidget *window, const QString &prefix);
  bool showProtected(QWidget *window);
  QString overlayBlockReason() const;
@@ -214,7 +220,7 @@ private:
  void updateAlertIcon();
  void resetAlertRule(const QString &key);
  QColor alertColor(const QString &title,bool critical) const;
- QString storageText_, encoderText_, networkText_, captureStatus_;
+ QString encoderText_, networkText_, captureStatus_;
  void setCaptureStatus(const QString &text);
  void setHotkeyBinding(int index,obs_key_combination_t combination);
  void refreshHotkeyEditors();
@@ -230,10 +236,12 @@ private:
  QThreadPool pool_;
  std::mutex mutex_;
  bool checking_ = false, resultReady_ = false;
- qint64 freeBytes_ = -1, resultBytes_ = -1;
- bool storageAlarm_ = false, storageFull_=false, encoderAlarm_ = false, storageUnavailable_ = false;
+ qint64 freeBytes_ = -1, totalBytes_ = -1, resultBytes_ = -1, resultTotalBytes_ = -1;
+ enum class StorageAlert { None, Low, Full, Unavailable };
+ StorageAlert storageAlert_ = StorageAlert::None;
+ bool encoderAlarm_ = false, storageUnavailable_ = false;
  bool ready_ = false, alertActive_ = false, sessionNotice_=false, metricsVisible_=true;
- struct Alert { QString text; bool critical; };
+ struct Alert { QString text; bool critical; bool ongoing = true; };
  QMap<QString,Alert> alerts_;
  obs_output_t *lastStream_ = nullptr;
  int networkTotal_ = 0, networkDropped_ = 0;

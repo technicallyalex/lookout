@@ -74,4 +74,27 @@ ColumnLayout {
         textFormat: Text.MarkdownText
         wrapMode: Text.WordWrap
     }
+    Label {
+        Layout.topMargin: 8
+        text: "How lookout works"
+        font.bold: true
+    }
+    Label {
+        objectName: "lookoutGuide"
+        Layout.fillWidth: true
+        textFormat: Text.MarkdownText
+        wrapMode: Text.WordWrap
+        text: "lookout shows your OBS preview, stats, graphs, and alerts in floating Windows panels. "
+              + "You can choose what appears under **Panels** and put your most-used controls in the OBS dock under **Dock**.\n\n"
+              + "**Panels missing on the desktop?** Under **Overlay**, set **Show panels** to **Always** and check that "
+              + "at least one panel is enabled. **Active** shows icons and graphs for running OBS outputs and their related metrics. "
+              + "If **Fade hovered panel** is on, move the pointer away to reveal that panel.\n\n"
+              + "**Using Display Capture?** With **Include in recordings and streams** off, lookout pauses "
+              + "its panels if a visible Display Capture uses **Automatic** or **DXGI Desktop Duplication**. "
+              + "To keep the panels private, open that source’s **Properties**, find **Capture Method**, "
+              + "and select **Windows 10 (1903 and up)** (Windows Graphics Capture). "
+              + "lookout only controls its own windows. Changes to OBS sources and scenes are made in OBS.\n\n"
+              + "**Panels missing in a game?** Use borderless fullscreen. lookout pauses its panels in "
+              + "detected exclusive fullscreen."
+    }
 }

@@ -13,13 +13,17 @@ Control {
     readonly property color edge: state.dark ? "#474f5b" : "#cbd1da"
     readonly property color pageColor: theme.background || "#24272d"
     readonly property color surface: Qt.tint(pageColor, state.dark ? "#08ffffff" : "#08000000")
-    property int page: 0
-    readonly property bool widePage: page === 1 || page === 3 || page === 4
-    readonly property bool twoColumns: widePage && width >= 960
+    enum Page { OverlayPage, PanelsPage, PlacementPage, AlertsPage, ShortcutsPage, DockPage, AboutPage }
+    property int page: Settings.OverlayPage
+    readonly property bool widePage: page === Settings.OverlayPage || page === Settings.PanelsPage ||
+                                     page === Settings.PlacementPage || page === Settings.AlertsPage
+    readonly property int sectionSplit: page === Settings.OverlayPage ? 1 : page === Settings.PanelsPage ? 3 : 2
+    readonly property int columnCount: page === Settings.PanelsPage && width >= 1280 ? 3 :
+                                       widePage && width >= 960 ? 2 : 1
     readonly property var sections: groups()
-    implicitWidth: 1080
+    implicitWidth: 1440
     implicitHeight: Math.ceil(Math.max(sidebar.implicitHeight + 24, heading.implicitHeight + 34 + pageBody.implicitHeight))
-    readonly property var navigation: ["Overlay", "Panels", "Appearance", "Placement", "Alerts", "Shortcuts", "Dock", "About"]
+    readonly property var navigation: ["Overlay", "Panels", "Placement", "Alerts", "Shortcuts", "Dock", "About"]
     readonly property var visibilityOptions: ["On", "Active", "Off"]
     palette.window: pageColor
     palette.base: pageColor
@@ -39,11 +43,6 @@ Control {
     function alert(id,label,note) {
         return {kind:"preview",key:"alert"+id,label:label,note:note,value:id};
     }
-    function alertGroup(key,label,icon,fields) {
-        const heading=metric(key,label,icon);
-        heading.heading=true;
-        return group("",[heading].concat(fields));
-    }
     function choice(key,label,options,ids,disabled) { return {kind:"choice",key:key,label:label,options:options,ids:ids,disabled:disabled}; }
     function graph(id) {
         const field=choice("graph/"+id,statLabel(id),["Off","Mini","Full"]);
@@ -53,10 +52,17 @@ Control {
     function number(key,label,min,max,factor,disabled) { return {kind:"number",key:key,label:label,min:min,max:max,factor:factor,disabled:disabled}; }
     function action(key,label,button,value,disabled) { return {kind:"action",key:key,label:label,button:button,value:value,disabled:disabled}; }
     function group(title,fields) { return {title:title,fields:fields}; }
+    function columnSections(column) {
+        if (columnCount === 1)
+            return sections;
+        if (columnCount === 3)
+            return sections.slice(column * 2, column * 2 + 2);
+        return column === 0 ? sections.slice(0, sectionSplit) : sections.slice(sectionSplit);
+    }
     function groups() {
         const v=values;
         switch(page) {
-        case 0: return [
+        case Settings.OverlayPage: return [
             group("Visibility", [
                 choice("panelMode","Show panels",["Only for alerts","Always","Off"]),
                 toggle("hideOnHover","Fade hovered panel",
@@ -66,7 +72,7 @@ Control {
                 Object.assign(choice("panelTransition","Show and hide",["Instant","Fade","Flash","Slide","Blur","Fall"],
                        ["instant","fade","flash","slide","blur","fall"],state.transitionPreview),
                        {transitionPreview:true})])];
-        case 1: return [
+        case Settings.PanelsPage: return [
             group("Thumbnail", [
                 toggle("thumbnail","Show thumbnail"),
                 choice("thumbnailPosition","Thumbnail placement",
@@ -82,27 +88,26 @@ Control {
                 stat("recording"),stat("streaming"),stat("camera","virtual-camera"),stat("replay"),
                 stat("storage"),stat("encoder"),stat("network"),stat("bitrate","graphs","showBitrate"),
                 stat("cpu"),stat("memory"),stat("disk-time")]),
+            group("Panel appearance", [
+                choice("panelDesign","Colors",["Follow OBS","Violet","lookout","Teal","Amber"],["obs","layered","minimal","studio","signal"]),
+                {kind:"choice",key:"logoTheme",label:"Appearance",options:["System","Light","Dark"],
+                 disabled:v.panelDesign === "obs",
+                 note:v.panelDesign === "obs" ? "Following OBS (" + (state.dark ? "Dark" : "Light") +
+                     "). Choose another Colors preset to change appearance." : ""},
+                number("backgroundOpacity","Card opacity (%)",0,100),
+                number("blurAmount","Blur amount (%)",0,100)]),
             group("Graphs", [
                 Object.assign(choice("graphVisibility","Show graphs",visibilityOptions),
                     {note:"Active shows selected graphs while their related OBS output is running."}),
+                choice("chartLines","Chart line design",["Line","Filled area","Stepped","Line with grid"],["line","area","stepped","grid"]),
+                choice("chartDetail","Chart detail",["Full info","Minimal"]),
                 graph("storage"),graph("encoder"),graph("network"),graph("cpu"),
                 graph("memory"),graph("disk-time"),graph("bitrate"),graph("replay")]),
             group("History", [
                 choice("graphWindow","Chart time range",["30 seconds","1 minute","5 minutes","15 minutes"],[30,60,300,900]),
                 action("clearHistory","Discard samples collected this session","Clear history")]),
             {title:"",fields:[],panelOrder:true}];
-        case 2: return [
-            group("Colors and charts", [
-                choice("panelDesign","Colors",["Follow OBS","Violet","lookout","Teal","Amber"],["obs","layered","minimal","studio","signal"]),
-                choice("chartLines","Chart line design",["Line","Filled area","Stepped","Line with grid"],["line","area","stepped","grid"]),
-                choice("chartDetail","Chart detail",["Full info","Minimal"]),
-                {kind:"choice",key:"logoTheme",label:"Appearance",options:["System","Light","Dark"],
-                 disabled:v.panelDesign === "obs",
-                 note:v.panelDesign === "obs" ? "Following OBS (" + (state.dark ? "Dark" : "Light") +
-                     "). Choose another Colors preset to change appearance." : ""}]),
-            group("Panel effects", [number("backgroundOpacity","Card opacity (%)",0,100),
-                number("blurAmount","Blur amount (%)",0,100)])];
-        case 3: return [
+        case Settings.PlacementPage: return [
                 group("Position", [
                     {kind:"toggle",key:"edit",stateKey:"editing",label:"Edit panel placement",
                      note:state.editing ? "Drag a card to move it or pull its corner grip to resize it." : "" },
@@ -121,37 +126,30 @@ Control {
                     {note:"Used when shown alone, with icons only, or with independent cards."}),
                 number("cardSpacing","Card spacing (px)",0,64),number("snapDistance","Snap distance (px)",0,64),
                 toggle("snapCards","Snap to other cards"),toggle("snapScreen","Snap to display edges")])];
-        case 4: return [
-            alertGroup("storage","Recording storage","storage",[
-                number("gib","Free-space threshold (GiB)",0.1,10000,10,!v.storage),
-                alert(0,"Storage running low","Free space reaches the warning threshold."),
-                alert(5,"Recording disk full","No free space remains."),
-                alert(1,"Recording storage unavailable","The recording destination can’t be checked.")]),
-            alertGroup("encoder","Encoding lag","encoder",[
-                number("skip","Skipped-frame threshold (%)",1,100,1,!v.encoder),
-                alert(2,"Encoder overload","Skipped frames reach the threshold.")]),
-            alertGroup("network","Stream connection","network",[
-                number("networkPercent","Dropped-frame threshold (%)",1,100,1,!v.network),
-                alert(3,"Stream quality degraded","Dropped frames reach the threshold."),
-                alert(4,"Stream disconnected","OBS starts trying to reconnect."),
-                alert(6,"Stream reconnected","OBS restores the connection."),
-                alert(7,"Stream stopped with an error","OBS reports an error when the stream stops.")]),
-            group("Output changes",[
+        case Settings.AlertsPage: return [
+            group("Recording drive",[
+                toggle("storage","Storage alerts","Monitors the drive OBS uses for recordings and warns if it becomes unavailable."),
+                number("storageWarningPercent","Warn at free space (%)",1,99,1,!v.storage),
+                alert(0,"Low free space","Shows when free space reaches the warning percentage."),
+                alert(5,"Disk full","Shows when no space is available to OBS.")]),
+            group("Automatic alerts",[
+                Object.assign(toggle("encoder","Encoding lag","Warns when OBS skips frames due to encoding lag."),
+                    {value:2,alertPreview:true}),
+                Object.assign(toggle("network","Stream connection","Reports dropped frames, disconnects, reconnections, and stream errors."),
+                    {value:4,alertPreview:true}),
                 toggle("lifecycle","Reveal panels on start or stop",
-                    "Applies to recording, streaming, virtual camera, and replay buffer.")]),
-            group("Delivery",[
-                toggle("untilDismiss","Keep alerts until dismissed"),
-                number("seconds","Auto-dismiss after (seconds)",2,60,1,v.untilDismiss),
-                {kind:"command",key:"dismiss",label:"Dismiss alerts",alignRight:true,disabled:!state.hasAlerts}]),
+                    "Applies to recording, streaming, virtual camera, and replay buffer."),
+                {kind:"note",note:"Problem alerts clear when the issue resolves. Reconnection and output notices disappear automatically."},
+                {kind:"command",key:"dismiss",label:"Dismiss alerts",alignRight:true,disabled:!state.hasAlerts},
+                {kind:"command",key:"stopPreview",label:"Stop preview",alignRight:true,disabled:!state.hasPreview}]),
             group("Glow Settings",[
                 toggle("glowEnabled","Pulse around the affected card"),
                 {kind:"color",key:"glowWarningColor",label:"Low-storage warning color"},
                 {kind:"color",key:"glowCriticalColor",label:"Critical alert color"},
                 number("glowIntensity","Intensity (%)",0,200),number("glowSpread","Spread (px)",4,64),
                 number("glowSpeed","Pulse speed (×)",0.25,2,100),
-                {kind:"glowPreview",key:"previewGlow",label:"Preview glow"},
-                {kind:"command",key:"stopPreview",label:"Stop preview",alignRight:true,disabled:!state.hasPreview}])];
-        case 5: return [group("OBS global shortcuts",
+                {kind:"glowPreview",key:"previewGlow",label:"Preview glow"}])];
+        case Settings.ShortcutsPage: return [group("OBS global shortcuts",
             ["Show panels","Hide panels until an alert","Disable panels and alerts","Toggle thumbnail",
              "Toggle Stats","Toggle capture visibility","Cycle anchor corners","Cycle saved positions"]
             .map((label,index) => ({kind:"shortcut",label:label,index:index})))];
@@ -249,13 +247,11 @@ Control {
                         Layout.fillWidth: true
                         spacing: 12
                         Repeater {
-                            model: root.twoColumns ? 2 : 1
+                            model: root.columnCount
                             delegate: ColumnLayout {
                                 id: groupColumn
                                 required property int index
-                                readonly property int splitAt: root.page === 4 ? 3 : 2
-                                readonly property var groups: !root.twoColumns ? root.sections :
-                                    index === 0 ? root.sections.slice(0, splitAt) : root.sections.slice(splitAt)
+                                readonly property var groups: root.columnSections(index)
                                 Layout.fillWidth: true
                                 Layout.preferredWidth: 1
                                 Layout.alignment: Qt.AlignTop
@@ -320,26 +316,27 @@ Control {
                         }
                     }
                     RowLayout {
-                        visible: root.page === 3
+                        visible: root.page === Settings.PlacementPage
                         Layout.fillWidth: true
                         ComboBox { id: presets; Layout.fillWidth: true; model: root.state.presets || []; Accessible.name: "Saved positions" }
                         Button { text: "Load"; enabled: presets.currentIndex>=0; onClicked: controller.setting("loadPreset",presets.currentText) }
                         Button { text: "Remove"; enabled: presets.currentIndex>=0; onClicked: controller.setting("removePreset",presets.currentText) }
                     }
                     RowLayout {
-                        visible: root.page === 3
+                        visible: root.page === Settings.PlacementPage
                         Layout.fillWidth: true
                         TextField { id: presetName; Layout.fillWidth: true; placeholderText: "Position preset name"; maximumLength: 64 }
                         Button { text: "Save position"; enabled: presetName.text.trim().length>0; onClicked: { controller.setting("savePreset",presetName.text); presetName.clear(); } }
                     }
                     Loader {
-                        active: root.page === 6
+                        active: root.page === Settings.DockPage
                         visible: active
                         Layout.fillWidth: true
                         sourceComponent: DockSettings {
                             controller: root.controller
                             options: root.state.dockOptions || []
                             order: root.state.dockOrder || []
+                            buttonOrder: root.state.dockButtonOrder || order
                             showLabels: !!root.state.dockLabels
                             surface: root.surface
                             edge: root.edge
@@ -348,7 +345,7 @@ Control {
                         }
                     }
                     Loader {
-                        active: root.page === 7
+                        active: root.page === Settings.AboutPage
                         visible: active
                         Layout.fillWidth: true
                         sourceComponent: UpdateSettings {

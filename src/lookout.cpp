@@ -64,6 +64,10 @@
 #include <shellapi.h>
 #endif
 namespace {
+constexpr int SessionNoticeMs = 6000;
+constexpr double EncodingWarningPercent = 2.0;
+constexpr double NetworkWarningPercent = 2.0;
+constexpr double BytesPerGiB = 1073741824.0;
 constexpr int DockButtonSize=28, DockSpacing=4, DockMargin=4;
 constexpr int DockLabelPadding=40, DockLabelsMinimumWidth=100;
 const char *names[] = {"Lookout.ShowPanel","Lookout.HidePanel","Lookout.DisablePanel","Lookout.Preview","Lookout.ToggleStats","Lookout.ToggleCapture","Lookout.CycleDefaults","Lookout.CyclePresets"};
@@ -253,7 +257,8 @@ LookoutDock::LookoutDock(const QString &file): settings_(file,QSettings::IniForm
  }
  if(!settings_.contains("panelScale")){if(settings_.contains("panelWidth")){settings_.setValue("panelScale",4);settings_.setValue("customScale",1);}else{auto *screen=QGuiApplication::primaryScreen();const int width=LookoutLayout::presetWidth(1,screen?screen->availableGeometry().size():QSize(1920,1080));settings_.setValue("panelScale",1);settings_.setValue("panelWidth",width+16);settings_.setValue("thumbnailWidth",std::max(80,width-16));}}
 
- settings_.remove("storageApproach");settings_.remove("qualityApproach");settings_.setValue("gib",std::clamp(settings_.value("gib",20).toDouble(),.1,10000.0));
+ settings_.remove("storageApproach");
+ settings_.remove("qualityApproach");
  if(!settings_.contains("customSizePercent")){auto *screen=QGuiApplication::primaryScreen();const double normal=LookoutLayout::presetScale(1,screen?screen->availableGeometry().size():QSize(1920,1080));const double custom=settings_.value("customScale",normal).toDouble();settings_.setValue("customSizePercent",std::clamp(int(std::round(custom*100)),50,300));settings_.setValue("customPanelWidth",settings_.value("panelScale",1).toInt()==4?settings_.value("panelWidth",336):QVariant(int(320*custom)+16));settings_.setValue("customThumbnailWidth",settings_.value("panelScale",1).toInt()==4?settings_.value("thumbnailWidth",304):QVariant(std::max(80,int(320*custom)-16)));}
  // Remove obsolete prototype preferences; appearance now follows OBS entirely.
  for(const auto &key:QStringList{"customAccent","accentColor","thumbnail/monitor","thumbnail/corner","thumbnail/offsetX","thumbnail/offsetY","thumbnail/width"})settings_.remove(key);
@@ -268,19 +273,41 @@ LookoutDock::LookoutDock(const QString &file): settings_(file,QSettings::IniForm
   button->setProperty("iconRole",option.icon);
   button->setIconSize(QSize(18,18));
   button->setFixedSize(DockButtonSize,DockButtonSize);
-  button->setCheckable(option.action==DockThumbnail || option.action==DockMetrics || option.action==DockCapture);
+  button->setCheckable(option.action==DockThumbnail || option.action==DockTextStats ||
+                       option.action==DockCapture || option.action==DockHover);
   dockButtons_.insert(option.id,button);
-  if(option.action==DockDisplayMode){
+  if(option.action==DockPanels){
    auto *menu=new QMenu(button);
-   auto *modes=new QActionGroup(menu);
-   for(const auto &mode:displayModes_){
-    auto *item=menu->addAction(QString::fromUtf8(mode.label));
-    item->setData(mode.id);item->setCheckable(true);modes->addAction(item);
-   }
-   connect(menu,&QMenu::aboutToShow,this,[this,modes]{
-    for(auto *item:modes->actions())item->setChecked(item->data().toInt()==displayMode());
+   auto *thumbnail=menu->addAction("Show thumbnail");
+   auto *stats=menu->addAction("Show text stats");
+   thumbnail->setCheckable(true);
+   stats->setCheckable(true);
+   connect(thumbnail,&QAction::triggered,this,[this]{activateAction(DockThumbnail);});
+   connect(stats,&QAction::triggered,this,[this]{activateAction(DockTextStats);});
+   connect(menu,&QMenu::aboutToShow,this,[this,thumbnail,stats]{
+    thumbnail->setChecked(thumbnailEnabled());
+    stats->setChecked(textStatsEnabled());
    });
-   connect(modes,&QActionGroup::triggered,this,[this](QAction *item){setDisplayMode(item->data().toInt());});
+   const auto addVisibilityMenu=[this,menu](const QString &label,const QString &key,
+                                            VisibilityMode (LookoutDock::*current)() const){
+    auto *submenu=menu->addMenu(label);
+    auto *modes=new QActionGroup(submenu);
+    const QStringList labels{"On","Active","Off"};
+    for(int mode=VisibilityOn;mode<=VisibilityOff;++mode){
+     auto *item=submenu->addAction(labels[mode]);
+     item->setData(mode);
+     item->setCheckable(true);
+     modes->addAction(item);
+    }
+    connect(submenu,&QMenu::aboutToShow,this,[this,modes,current]{
+     for(auto *item:modes->actions())item->setChecked(item->data().toInt()==(this->*current)());
+    });
+    connect(modes,&QActionGroup::triggered,this,[this,key](QAction *item){
+     if(ready_)setContentPreference(key,item->data());
+    });
+   };
+   addVisibilityMenu("Icons","iconVisibility",&LookoutDock::iconVisibility);
+   addVisibilityMenu("Show graphs","graphVisibility",&LookoutDock::graphVisibility);
    button->setStyleSheet("QPushButton::menu-indicator { image: none; width: 0px; }");
    button->setMenu(menu);
   }else connect(button,&QPushButton::clicked,this,[this,action=option.action]{
@@ -294,7 +321,16 @@ LookoutDock::LookoutDock(const QString &file): settings_(file,QSettings::IniForm
  }
  dockButtons_["cyclePositionPresets"]->setEnabled(!settings_.value("positionPresets").toList().isEmpty());
  dockButtons_["dismissAlerts"]->setEnabled(false);
- applyDockOrder(settings_.value("dockButtons",defaultDockOrder()).toStringList());
+ auto dockOrder=settings_.value("dockButtons",defaultDockOrder()).toStringList();
+ const auto oldDockOrder=dockOrder;
+ dockOrder.replaceInStrings(QRegularExpression("^displayMode$"),"panelControls");
+ dockOrder.replaceInStrings(QRegularExpression("^toggleMetrics$"),"toggleTextStats");
+ dockButtonOrder_=completeDockOrder(settings_.value("dockButtonOrder",dockOrder).toStringList());
+ applyDockOrder(dockOrder);
+ if(dockOrder!=oldDockOrder){
+  settings_.setValue("dockButtons",dockOrder_);
+  settings_.sync();
+ }
  if(!settings_.value("universalMetricsVersion",0).toInt()){
   for(const auto &pair:{qMakePair(QString("storage"),QString("graphDisk")),qMakePair(QString("encoder"),QString("graphEncoder")),qMakePair(QString("network"),QString("graphNetwork")),qMakePair(QString("replay"),QString("showReplay"))})if(!settings_.value(pair.second,true).toBool())settings_.setValue("iconVisible/"+pair.first,false);
   for(const char *key:{"graphDisk","graphEncoder","graphNetwork","showReplay","bitrateRecording","bitrateStreaming"})settings_.remove(key);settings_.setValue("universalMetricsVersion",1);
@@ -344,7 +380,16 @@ badgeText_->setObjectName("panelText");
  transformTimer_.setSingleShot(true);connect(&transformTimer_,&QTimer::timeout,this,&LookoutDock::saveTransform);
  glowClock_.start();glowTimer_.setInterval(33);connect(&glowTimer_,&QTimer::timeout,this,&LookoutDock::updateGlow);
  updateIcons();
- dismiss_.setSingleShot(true); connect(&dismiss_,&QTimer::timeout,this,[this]{alerts_.clear();alertActive_=false;sessionNotice_=false;refreshPanel();});
+ dismiss_.setSingleShot(true);
+ connect(&dismiss_,&QTimer::timeout,this,[this]{
+  for(auto it=alerts_.begin();it!=alerts_.end();){
+   if(!it->ongoing)it=alerts_.erase(it);
+   else ++it;
+  }
+  sessionNotice_=false;
+  syncActiveAlerts();
+  refreshPanel();
+ });
  thumbnailAlertPreview_.setSingleShot(true);
  thumbnailAlertPreview_.setInterval(10000);
  connect(&thumbnailAlertPreview_,&QTimer::timeout,this,&LookoutDock::refreshPanel);
@@ -377,6 +422,14 @@ QStringList LookoutDock::defaultDockOrder(){
  for(const auto &option:dockButtonOptions_)if(option.defaultVisible)order.append(option.id);
  return order;
 }
+QStringList LookoutDock::completeDockOrder(const QStringList &order) const {
+ QStringList complete;
+ for(const auto &id:order)
+  if(dockButtons_.contains(id) && !complete.contains(id))complete.append(id);
+ for(const auto &option:dockButtonOptions_)
+  if(!complete.contains(option.id))complete.append(option.id);
+ return complete;
+}
 QSize LookoutDock::sizeHint() const {
  const bool labels=dockShowsLabels() && !dockOrder_.isEmpty();
  const int rows=std::max(1,labels?int(dockOrder_.size()):(int(dockOrder_.size())+2)/3);
@@ -385,26 +438,36 @@ QSize LookoutDock::sizeHint() const {
 }
 void LookoutDock::applyDockOrder(const QStringList &order){
  dockOrder_.clear();
- for(const auto &id:order)if(dockButtons_.contains(id) && !dockOrder_.contains(id))dockOrder_.append(id);
+ for(const auto &id:dockButtonOrder_)
+  if(order.contains(id))dockOrder_.append(id);
  for(auto it=dockButtons_.cbegin();it!=dockButtons_.cend();++it)
   it.value()->setVisible(dockOrder_.contains(it.key()));
  for(int i=1;i<dockOrder_.size();++i)setTabOrder(dockButtons_[dockOrder_[i-1]],dockButtons_[dockOrder_[i]]);
  layoutDockActions();updateGeometry();
 }
 void LookoutDock::editDockOrder(const QString &id,const QString &operation,int target){
- QStringList order=dockOrder_;
- if(operation=="reset")order=defaultDockOrder();
- else if(dockButtons_.contains(id)){
+ auto enabled=dockOrder_;
+ auto order=dockButtonOrder_;
+ if(operation=="reset"){
+  enabled=defaultDockOrder();
+  order=completeDockOrder(enabled);
+ }else if(dockButtons_.contains(id)){
   const int index=order.indexOf(id);
-  if(operation=="add" && index<0)order.append(id);
-  else if(operation=="remove" && index>=0)order.removeAt(index);
-  else if(operation=="up" && index>0)order.swapItemsAt(index,index-1);
-  else if(operation=="down" && index>=0 && index+1<order.size())order.swapItemsAt(index,index+1);
-  else if(operation=="move" && index>=0 && target>=0 && target<order.size())order.move(index,target);
+  if(operation=="add" && !enabled.contains(id))enabled.append(id);
+  else if(operation=="remove")enabled.removeAll(id);
+  else if(enabled.contains(id)){
+   if(operation=="up")target=index-1;
+   if(operation=="down")target=index+1;
+   if((operation=="move" || operation=="up" || operation=="down") && target>=0 && target<order.size())
+    order.move(index,target);
+  }
  }
- if(order==dockOrder_)return;
- settings_.setValue("dockButtons",order);settings_.sync();
- applyDockOrder(order);
+ if(order==dockButtonOrder_ && enabled==dockOrder_)return;
+ dockButtonOrder_=order;
+ applyDockOrder(enabled);
+ settings_.setValue("dockButtons",dockOrder_);
+ settings_.setValue("dockButtonOrder",dockButtonOrder_);
+ settings_.sync();
 }
 bool LookoutDock::dockShowsLabels() const {return settings_.value("dockLabels",false).toBool();}
 void LookoutDock::setDockLabels(bool show){
@@ -786,7 +849,19 @@ void LookoutDock::refreshPanel(){
  const bool previewing=glowPreviewUntil_>glowClock_.elapsed();
  const bool thumbnailPreview=thumbnailAlertPreview_.isActive();
  const bool transitionPreview=quick_ && quick_->transitionPreviewActive();
- if(!ready_ || (panelMode()==2 && !previewing && !thumbnailPreview && !transitionPreview && !editMode_)){if(panelMode()==2){dismiss_.stop();alerts_.clear();alertActive_=false;sessionNotice_=false;glowPreviewUntil_=0;}syncVisibilityControls();hidePanel();return;}
+ if(panelMode()==2){
+  dismiss_.stop();
+  alerts_.clear();
+  syncActiveAlerts();
+  sessionNotice_=false;
+  storageAlert_=StorageAlert::None;
+  encoderAlarm_=networkAlarm_=reconnectAlarm_=false;
+  syncVisibilityControls();
+ }
+ if(!ready_ || (panelMode()==2 && !previewing && !thumbnailPreview && !transitionPreview && !editMode_)){
+  hidePanel();
+  return;
+ }
  const bool alertPreview=previewing && !previewAlertTitle_.isEmpty(),showMetrics=metricsVisible_;
  const bool anyStatus=std::any_of(std::begin(statDefinitions_),std::end(statDefinitions_),
    [this](const auto &metric){return metricEnabled(metric.id);});
@@ -810,19 +885,54 @@ void LookoutDock::refreshPanel(){
   information_->show();
   contentVisible=true;
  }
- const bool idleHidden=(!editMode_ || editHidden_) && !previewing && !thumbnailPreview && !transitionPreview && !alertActive_ && !sessionNotice_ && panelMode()!=1 && !dismiss_.isActive();
+ const bool idleHidden=(!editMode_ || editHidden_) && !previewing && !thumbnailPreview && !transitionPreview && !alertActive_ && !sessionNotice_ && panelMode()!=1;
  if(!contentVisible || idleHidden){hidePanel();return;}place(badge_,"");presentPanel();updateGlow();
 }
 
 void LookoutDock::dismissAlert(){dismiss_.stop();alerts_.clear();alertActive_=false;sessionNotice_=false;refreshPanel();}
-void LookoutDock::notify(const QString &title,const QString &text,bool critical){
+void LookoutDock::syncActiveAlerts(){
+ alertActive_=!alerts_.isEmpty();
+ if(!alerts_.contains(lastAlertTitle_))lastAlertTitle_=alertActive_?alerts_.lastKey():QString{};
+}
+void LookoutDock::clearAlert(const QString &title){
+ if(alerts_.remove(title))syncActiveAlerts();
+}
+void LookoutDock::notify(const QString &title,const QString &text,bool critical,bool ongoing){
  if(!ready_ || panelMode()==2)return;
- if(title=="Session update"){sessionNotice_=true;if(settings_.value("untilDismiss",false).toBool())dismiss_.stop();else if(!alertActive_)dismiss_.start(settings_.value("seconds",6).toInt()*1000);refreshPanel();return;}
- if(!settings_.value("untilDismiss",false).toBool())alerts_.clear();
- alerts_.insert(title,{text,critical});lastAlertTitle_=title;alertActive_=true;
- if(settings_.value("untilDismiss",false).toBool())dismiss_.stop();
- else dismiss_.start(settings_.value("seconds",6).toInt()*1000);
+ if(title=="Session update")sessionNotice_=true;
+ else{
+  alerts_.insert(title,{text,critical,ongoing});
+  lastAlertTitle_=title;
+  alertActive_=true;
+ }
+ if(!ongoing)dismiss_.start(SessionNoticeMs);
  refreshPanel();
+}
+double LookoutDock::storageWarningPercent() const {
+ return std::clamp(settings_.value("storageWarningPercent",10).toDouble(),1.0,99.0);
+}
+void LookoutDock::updateStorageAlert(){
+ const QStringList titles{{},"Storage running low","Recording disk full","Recording storage unavailable"};
+ const double percent=totalBytes_>0?100.0*freeBytes_/totalBytes_:-1.0;
+ auto next=StorageAlert::None;
+ if(panelMode()!=2 && settings_.value("storage",true).toBool()){
+  if(storageUnavailable_)next=StorageAlert::Unavailable;
+  else if(freeBytes_==0)next=StorageAlert::Full;
+  else if(percent>=0 && percent<=storageWarningPercent())next=StorageAlert::Low;
+ }
+ if(next==storageAlert_)return;
+ clearAlert(titles[int(storageAlert_)]);
+ storageAlert_=next;
+ const auto &title=titles[int(next)];
+ switch(next){
+ case StorageAlert::Low:
+  notify(title,QString("Free space is at or below your %1% warning level.")
+         .arg(storageWarningPercent()),false,true);
+  break;
+ case StorageAlert::Full:notify(title,"No recording space remains.",true,true);break;
+ case StorageAlert::Unavailable:notify(title,"Check that the recording drive is connected and accessible.",true,true);break;
+ case StorageAlert::None:break;
+ }
 }
 void LookoutDock::tick(){
  if(!ready_)return;
@@ -841,27 +951,37 @@ void LookoutDock::tick(){
  const bool ffmpeg=advanced && type && strcmp(type,"FFmpeg")==0;
  QString currentPath=QString::fromUtf8(config_get_string(config,advanced?"AdvOut":"SimpleOutput",advanced?(ffmpeg?"FFFilePath":"RecFilePath"):"FilePath"));
  if(ffmpeg && !config_get_bool(config,"AdvOut","FFOutputToFile")) currentPath.clear();
- if(currentPath!=storagePath_){storagePath_=currentPath;freeBytes_=-1;storageAlarm_=false;storageFull_=false;probeTicks_=0;storageUnavailable_=false;recordingSpace_.update(std::nullopt);graphs_->clearHistory();}
- bool unavailableNotice=false;{
+ if(currentPath!=storagePath_){storagePath_=currentPath;freeBytes_=totalBytes_=-1;probeTicks_=0;storageUnavailable_=false;recordingSpace_.update(std::nullopt);graphs_->clearHistory();}
+ {
   std::lock_guard<std::mutex> lock(mutex_);
   if(resultReady_){
    if(resultPath_==storagePath_){freeBytes_=resultBytes_;
-    unavailableNotice=freeBytes_<0 && !storageUnavailable_ && !storagePath_.isEmpty() && settings_.value("storage",true).toBool();
-    storageUnavailable_=freeBytes_<0;
+    totalBytes_=resultTotalBytes_;
+    storageUnavailable_=freeBytes_<0 && !storagePath_.isEmpty();
    }
    resultReady_=false;checking_=false;
   }
  }
- if(unavailableNotice)notify("Recording storage unavailable","The recording destination could not be checked. Verify the drive is connected and accessible.",true);
  if(!checking_ && probeTicks_++%5==0){
   QString path=storagePath_;
   checking_=true;
-  pool_.start(QRunnable::create([this,path]{qint64 bytes=-1; if(!path.isEmpty()){QStorageInfo volume(path);if(volume.isValid()&&volume.isReady())bytes=volume.bytesAvailable();} std::lock_guard<std::mutex> lock(mutex_); resultBytes_=bytes;resultPath_=path;resultReady_=true;}));
+  pool_.start(QRunnable::create([this,path]{
+   qint64 available=-1,total=-1;
+   if(!path.isEmpty()){
+    const QStorageInfo volume(path);
+    if(volume.isValid() && volume.isReady()){
+     available=volume.bytesAvailable();
+     total=volume.bytesTotal();
+    }
+   }
+   std::lock_guard<std::mutex> lock(mutex_);
+   resultBytes_=available;
+   resultTotalBytes_=total;
+   resultPath_=path;
+   resultReady_=true;
+  }));
  }
- storageText_=freeBytes_<0?"Storage · destination unavailable":QString("Storage · %1 GiB available").arg(double(freeBytes_)/(1024*1024*1024),0,'f',1);
- const bool low=freeBytes_>=0 && double(freeBytes_)<=std::clamp(settings_.value("gib",20).toDouble(),.1,10000.0)*1024*1024*1024,full=freeBytes_==0;
- if(settings_.value("storage",true).toBool()){if(full && !storageFull_){alerts_.remove("Storage running low");notify("Recording disk full","No recording space remains.",true);}else if(low && !storageAlarm_)notify("Storage running low",storageText_,false);}
- storageAlarm_=low;storageFull_=full;
+ updateStorageAlert();
  auto *output=recordingActive_?obs_frontend_get_recording_output():
   (streamingActive_?obs_frontend_get_streaming_output():(replayOutput_?obs_output_get_ref(replayOutput_):nullptr));
  recordingBitrate_=recordingSampler_.sample(recordingActive_?reinterpret_cast<quintptr>(output):0,recordingActive_,recordingActive_ && output?obs_output_get_total_bytes(output):0,historyClock_.elapsed());
@@ -872,9 +992,11 @@ void LookoutDock::tick(){
  int skipped=output && video?int(video_output_get_skipped_frames(video)):0;
  double percent=0;encoderSampleValid_=output && output==lastOutput_ && total>lastTotal_ && skipped>=lastSkipped_;if(encoderSampleValid_)percent=100.0*(skipped-lastSkipped_)/(total-lastTotal_);
  encoderPercent_=percent;
- const bool issue=percent>=settings_.value("skip",2).toInt();
+ const bool issue=panelMode()!=2 && settings_.value("encoder",true).toBool() &&
+  (encoderSampleValid_?percent>=EncodingWarningPercent:output && output==lastOutput_ && encoderAlarm_);
  encoderText_=output?QString("Encoder · %1% skipped in last sample").arg(percent,0,'f',1):"Encoder · idle";
- if(issue&&!encoderAlarm_&&settings_.value("encoder",true).toBool())notify("Encoder overload",encoderText_,true);
+ if(issue && !encoderAlarm_)notify("Encoder overload",encoderText_,true,true);
+ if(!issue)clearAlert("Encoder overload");
  encoderAlarm_=issue; lastTotal_=total;lastSkipped_=skipped;
  if(lastOutput_)obs_output_release(lastOutput_);lastOutput_=output;
  auto *stream=streamingActive_?obs_frontend_get_streaming_output():nullptr;
@@ -899,14 +1021,18 @@ void LookoutDock::sampleNetwork(int totalFrames,int dropped,bool reconnecting,bo
   if(sent>0)loss=100.0*lost/sent;
  }
  networkPercent_=loss;
- const bool bad=loss>=settings_.value("networkPercent",2).toInt();
+ const bool monitor=panelMode()!=2 && settings_.value("network",true).toBool();
+ const bool disconnected=monitor && active && reconnecting;
+ const bool bad=monitor && !disconnected &&
+  (networkSampleValid_?loss>=NetworkWarningPercent:active && sameOutput && networkAlarm_);
  networkText_=!active?"Network · idle":reconnecting?"Network · reconnecting":QString("Network · %1% dropped frames").arg(loss,0,'f',1);
- if(settings_.value("network",true).toBool()){
-  if(reconnecting && !reconnectAlarm_)notify("Stream disconnected","OBS is attempting to reconnect to the streaming server.",true);
-  else if(bad && !networkAlarm_)notify("Stream quality degraded",QString("%1% of frames dropped in the last sample. Check the connection or lower the streaming bitrate.").arg(loss,0,'f',1),true);
-  else if(!reconnecting && reconnectAlarm_ && active)notify("Stream reconnected","Connection to the streaming server restored.");
- }
- networkAlarm_=bad;reconnectAlarm_=reconnecting;networkTotal_=totalFrames;networkDropped_=dropped;
+ if(!disconnected)clearAlert("Stream disconnected");
+ if(!bad)clearAlert("Stream quality degraded");
+ if(disconnected && !reconnectAlarm_)notify("Stream disconnected","OBS is attempting to reconnect to the streaming server.",true,true);
+ if(bad && !networkAlarm_)notify("Stream quality degraded",QString("%1% of frames dropped in the last sample. Check the connection or lower the streaming bitrate.").arg(loss,0,'f',1),true,true);
+ if(monitor && active && !disconnected && reconnectAlarm_)notify("Stream reconnected","Connection to the streaming server restored.");
+ if(disconnected || !active)clearAlert("Stream reconnected");
+ networkAlarm_=bad;reconnectAlarm_=disconnected;networkTotal_=totalFrames;networkDropped_=dropped;
 }
 void LookoutDock::openSettings(){
  if(quick_){quick_->openSettings();return;}
@@ -933,8 +1059,6 @@ void LookoutDock::openSettings(){
   auto *check=new QCheckBox(label);check->setObjectName(key);check->setChecked(QString(key)=="showThumbnail"?thumbnailEnabled():settings_.value(key,initial).toBool());layout->addWidget(check);
   connect(check,&QCheckBox::toggled,this,[=](bool value){settings_.setValue(key,value);settings_.sync();
    if(QString(key)=="independentCards")syncGeometryControls();
-   if(QString(key)=="untilDismiss" && value)dismiss_.stop();
-   if(QString(key)=="untilDismiss" && !value && (alertActive_ || sessionNotice_))dismiss_.start(settings_.value("seconds",6).toInt()*1000);
    refreshPanel();});
  };
  auto *behaviorForm=new QFormLayout;layout->addLayout(behaviorForm);auto *behavior=new QComboBox;behavior->setObjectName("panelMode");behavior->addItems({"Alerts only","Always visible","Disabled (including alerts)"});behavior->setCurrentIndex(panelMode());behaviorForm->addRow("Panel visibility",behavior);
@@ -1041,11 +1165,20 @@ void LookoutDock::openSettings(){
  auto check=[&](const char *key,const QString &label){auto *c=new QCheckBox(label);c->setObjectName(key);c->setChecked(settings_.value(key,true).toBool());form->addRow(c);
   connect(c,&QCheckBox::toggled,this,[=](bool value){settings_.setValue(key,value);settings_.sync();resetAlertRule(key);refreshPanel();});return c;};
  check("storage","Low or unavailable storage");check("encoder","Encoding lag");check("network","Stream network issues");check("lifecycle","Output start/stop notifications");
- auto spin=[&](const char *key,const QString &label,int initial,int min,int max){auto *control=new QSpinBox;control->setObjectName(key);control->setRange(min,max);control->setValue(settings_.value(key,initial).toInt());form->addRow(label,control);
-  connect(control,&QSpinBox::valueChanged,this,[=](int value){settings_.setValue(key,value);settings_.sync();});};
- auto *storageWarning=new QDoubleSpinBox;storageWarning->setObjectName("gib");storageWarning->setRange(.1,10000);storageWarning->setDecimals(1);storageWarning->setSuffix(" GiB");storageWarning->setKeyboardTracking(false);storageWarning->setValue(std::clamp(settings_.value("gib",20).toDouble(),.1,10000.0));form->addRow("Storage approaching warning",storageWarning);connect(storageWarning,&QDoubleSpinBox::valueChanged,this,[this](double value){settings_.setValue("gib",std::max(.1,value));settings_.sync();storageAlarm_=false;storageFull_=false;refreshPanel();});spin("skip","Skipped frames (%)",2,1,100);spin("networkPercent","Dropped frames (%)",2,1,100);spin("seconds","Notification duration (seconds)",6,2,60);
- auto *approachHelp=new QLabel("Storage uses the warning color below this value and the critical color at zero. Encoder and network alerts activate only at their configured limits.");approachHelp->setObjectName("approachDefinition");approachHelp->setWordWrap(true);alertsLayout->addWidget(approachHelp);
- layout=alertsLayout;option("untilDismiss","Keep notifications until dismissed",false);auto *dismissCurrent=new QPushButton("Dismiss current alerts");dismissCurrent->setObjectName("dismissCurrentAlerts");alertsLayout->addWidget(dismissCurrent);connect(dismissCurrent,&QPushButton::clicked,this,&LookoutDock::dismissAlert);
+ auto *storageWarning=new QSpinBox;
+ storageWarning->setObjectName("storageWarningPercent");
+ storageWarning->setRange(1,99);
+ storageWarning->setSuffix(" %");
+ storageWarning->setKeyboardTracking(false);
+ storageWarning->setValue(int(storageWarningPercent()));
+ form->addRow("Warn at free space (%)",storageWarning);
+ connect(storageWarning,&QSpinBox::valueChanged,this,[this](int value){
+  settings_.setValue("storageWarningPercent",value);
+  settings_.sync();
+  updateStorageAlert();
+  refreshPanel();
+ });
+ auto *dismissCurrent=new QPushButton("Dismiss current alerts");dismissCurrent->setObjectName("dismissCurrentAlerts");alertsLayout->addWidget(dismissCurrent);connect(dismissCurrent,&QPushButton::clicked,this,&LookoutDock::dismissAlert);
  auto *alertPreviews=new QGroupBox("Preview alerts");alertsLayout->addWidget(alertPreviews);auto *previewButtons=new QGridLayout(alertPreviews);
  const QStringList previewLabels={"Low storage","Storage unavailable","Encoder overload","Dropped frames","Disconnected stream","Storage full","Stream reconnected","Stream stopped with an error"};
  for(int i=0;i<previewLabels.size();++i){auto *button=new QPushButton(previewLabels[i]);button->setObjectName(QString("previewAlert%1").arg(i));previewButtons->addWidget(button,i/2,i%2);connect(button,&QPushButton::clicked,this,[this,i]{previewAlert(i);});}
@@ -1405,15 +1538,17 @@ double LookoutDock::metricRisk(int index) const {
  if(index==1 && settings_.value("storage",true).toBool()){
   if(storageUnavailable_)return 1;
   if(freeBytes_<0)return -1;
-  const double threshold=std::clamp(settings_.value("gib",20).toDouble(),.1,10000.0)*1024*1024*1024;
+  if(freeBytes_==0)return 1;
+  if(totalBytes_<=0)return -1;
+  const double threshold=totalBytes_*storageWarningPercent()/100;
   if(freeBytes_>threshold)return -1;return std::clamp(1.0-freeBytes_/threshold,0.0,1.0);
  }
  double ratio=0;
- if(index==3 && lastOutput_ && settings_.value("encoder",true).toBool())ratio=encoderPercent_/std::max(1.0,settings_.value("skip",2).toDouble());
+ if(index==3 && lastOutput_ && settings_.value("encoder",true).toBool())ratio=encoderPercent_/EncodingWarningPercent;
  else if(index==5 && settings_.value("network",true).toBool()){
   if(reconnectAlarm_)return 1;
   if(!lastStream_)return -1;
-  ratio=networkPercent_/std::max(1.0,settings_.value("networkPercent",2).toDouble());
+  ratio=networkPercent_/NetworkWarningPercent;
  }else return -1;
  return ratio>=1?1:-1;
 }
@@ -1426,9 +1561,15 @@ QColor LookoutDock::alertColor(const QString &title,bool critical) const {
  return title=="Stream reconnected"?badge_->palette().color(QPalette::WindowText):warningColor(critical?1:0);
 }
 void LookoutDock::resetAlertRule(const QString &key){
- if(key=="storage")storageAlarm_=storageFull_=false;
- else if(key=="encoder")encoderAlarm_=false;
- else if(key=="network")networkAlarm_=reconnectAlarm_=false;
+ if(key=="storage")updateStorageAlert();
+ else if(key=="encoder"){
+  encoderAlarm_=false;
+  clearAlert("Encoder overload");
+ }else if(key=="network"){
+  networkAlarm_=reconnectAlarm_=false;
+  for(const auto &title:{"Stream disconnected","Stream quality degraded","Stream reconnected","Stream stopped with an error"})
+   clearAlert(title);
+ }else if(key=="lifecycle")sessionNotice_=false;
 }
 void LookoutDock::previewGlow(double risk){
  previewAlertTitle_.clear();previewAlertBody_.clear();
@@ -1441,11 +1582,11 @@ void LookoutDock::previewAlert(int type){
    "Stream reconnected","Stream stopped with an error"};
  if(type<0 || type>=titles.size())return;
  const QStringList bodies={
-  QString("Storage · %1 GiB available").arg(settings_.value("gib",20).toDouble(),0,'f',1),
+  QString("About %1% free on the recording drive").arg(storageWarningPercent()),
   "The recording destination could not be checked. Verify the drive is connected and accessible.",
-  QString("Encoder · %1% skipped in last sample").arg(settings_.value("skip",2).toInt()),
+  QString("Encoder · %1% skipped in last sample").arg(EncodingWarningPercent),
   QString("%1% of frames dropped in the last sample. Check the connection or lower the streaming bitrate.")
-   .arg(settings_.value("networkPercent",2).toInt()),
+   .arg(NetworkWarningPercent),
   "OBS is attempting to reconnect to the streaming server.",
   "No recording space remains.",
   "Connection to the streaming server restored.",
@@ -1522,7 +1663,8 @@ double LookoutDock::glowRisk() const {return std::max({metricRisk(1),metricRisk(
 int LookoutDock::panelMode() const {return std::clamp(settings_.value("panelMode",0).toInt(),0,2);}
 void LookoutDock::syncVisibilityControls(){
  dockButtons_["toggleThumbnail"]->setChecked(thumbnailEnabled());
- dockButtons_["toggleMetrics"]->setChecked(metricsVisible_);
+ dockButtons_["toggleTextStats"]->setChecked(textStatsEnabled());
+ dockButtons_["toggleHover"]->setChecked(settings_.value("hideOnHover",false).toBool());
  dockButtons_["toggleCaptureVisibility"]->setChecked(settings_.value("showInCaptures",false).toBool());
  dockButtons_["dismissAlerts"]->setEnabled(alertActive_ || sessionNotice_);
  if(!dialog_)return;
@@ -1559,6 +1701,8 @@ void LookoutDock::activateAction(int action){
  case 3:settings_.setValue("showThumbnail",!thumbnailEnabled());break;
  case 4:metricsVisible_=!metricsVisible_;break;
  case 5:settings_.setValue("showInCaptures",!settings_.value("showInCaptures",false).toBool());break;
+ case DockTextStats:setContentPreference("textStats",!textStatsEnabled());return;
+ case DockHover:settings_.setValue("hideOnHover",!settings_.value("hideOnHover",false).toBool());break;
  case 6:
   settings_.setValue("corner",(std::clamp(settings_.value("corner",1).toInt(),0,3)+1)%4);
   defaultPosition();syncGeometryControls();return;
@@ -1573,7 +1717,7 @@ void LookoutDock::activateAction(int action){
  }
  default:return;
  }
- settings_.sync();syncVisibilityControls();if(wasDisabled && panelMode()!=2){storageAlarm_=false;storageFull_=false;encoderAlarm_=false;networkAlarm_=false;reconnectAlarm_=false;tick();}refreshPanel();
+ settings_.sync();syncVisibilityControls();if(wasDisabled && panelMode()!=2){storageAlert_=StorageAlert::None;encoderAlarm_=false;networkAlarm_=false;reconnectAlarm_=false;tick();}refreshPanel();
 }
 void LookoutDock::previewThumbnailAlert(){
  if(thumbnailAlertPreview_.isActive())thumbnailAlertPreview_.stop();
@@ -1627,8 +1771,11 @@ std::optional<double> LookoutDock::diskMinutesRemaining() const {
 }
 void LookoutDock::configureGraphs(){
  const int design=quick_?0:settings_.value("graphAppearance",1).toInt(),seconds=settings_.value("graphWindow",60).toInt();
- const std::array<double,HistoryGraphs::Count> thresholds={settings_.value("gib",20).toDouble(),
-   settings_.value("skip",2).toDouble(),settings_.value("networkPercent",2).toDouble(),-1,-1,-1};
+ const double storageThreshold=totalBytes_>0 && settings_.value("storage",true).toBool()
+  ? totalBytes_/BytesPerGiB*storageWarningPercent()/100 : -1;
+ const std::array<double,HistoryGraphs::Count> thresholds={storageThreshold,
+   settings_.value("encoder",true).toBool()?EncodingWarningPercent:-1,
+   settings_.value("network",true).toBool()?NetworkWarningPercent:-1,-1,-1,-1};
  const bool dark=quick_?quick_->panelPalette().color(QPalette::Window).lightness()<128:design==0?obs_frontend_is_theme_dark():design==8?darkLogo():design!=7;
  std::array<bool,HistoryGraphs::Count> selected{},mini{};
  std::array<QIcon,HistoryGraphs::Count> icons;

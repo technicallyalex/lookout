@@ -4,7 +4,7 @@ import "qrc:/quick" as Lookout
 
 Item {
     id: fixture
-    width: 1100
+    width: 1480
     height: 820
 
     QtObject {
@@ -31,7 +31,8 @@ Item {
                           {id: "show", label: "Show panels", icon: "show"},
                           {id: "hide", label: "Hide panels", icon: "hide"},
                           {id: "thumbnail", label: "Toggle thumbnail", icon: "thumbnail"}],
-            dockOrder: ["settings", "show", "hide"]
+            dockOrder: ["settings", "show", "hide"],
+            dockButtonOrder: ["settings", "show", "hide", "thumbnail"]
         })
         property int shortcutIndex: -1
         property string lastAction: ""
@@ -100,19 +101,25 @@ Item {
         function test_settingsPages() {
             const settings = createTemporaryObject(settingsComponent, fixture)
             verify(settings)
+            compare(settings.navigation, ["Overlay", "Panels", "Placement", "Alerts", "Shortcuts", "Dock", "About"])
             for (let page = 0; page < settings.navigation.length; ++page) {
                 settings.page = page
                 wait(0)
                 verify(settings.implicitHeight > 0, settings.navigation[page])
             }
+            settings.page = Lookout.Settings.AlertsPage
+            verify(findChild(settings, "setting_glowWarningColor"))
+            verify(findChild(settings, "setting_previewGlow"))
             settings.width = 800
-            settings.page = 1
+            settings.page = Lookout.Settings.PanelsPage
             compare(settings.navigation[1], "Panels")
             compare(settings.sections[0].title, "Thumbnail")
             verify(findChild(settings, "setting_thumbnail"))
             compare(settings.sections[1].title, "Stats and icons")
             verify(!findChild(settings, "setting_presentation"))
             verify(findChild(settings, "setting_textStats"))
+            verify(findChild(settings, "setting_chartLines"))
+            verify(findChild(settings, "setting_chartDetail"))
             const iconVisibility = findChild(findChild(settings, "setting_iconVisibility"), "choiceControl")
             const graphVisibility = findChild(findChild(settings, "setting_graphVisibility"), "choiceControl")
             compare(iconVisibility.currentText, "Off")
@@ -123,19 +130,27 @@ Item {
                 compare(findChild(settings, "setting_iconVisible/" + id).spec.label, api.settings.statLabels[id])
                 compare(findChild(settings, "setting_graph/" + id).spec.label, api.settings.statLabels[id])
             }
-            verify(!settings.twoColumns)
+            verify(findChild(settings, "setting_panelDesign"))
+            compare(settings.columnCount, 1)
             settings.width = 1080
-            verify(settings.twoColumns)
+            compare(settings.columnCount, 2)
+            wait(0)
+            const twoColumnHeight = settings.implicitHeight
+            settings.width = 1440
+            compare(settings.columnCount, 3)
+            tryVerify(() => settings.implicitHeight < twoColumnHeight)
+            settings.page = Lookout.Settings.OverlayPage
+            verify(!findChild(settings, "setting_panelDesign"))
         }
 
         function test_hoverSetting() {
-            const settings = createTemporaryObject(settingsComponent, fixture, {page: 0})
+            const settings = createTemporaryObject(settingsComponent, fixture, {page: Lookout.Settings.OverlayPage})
             const field = findChild(settings, "setting_hideOnHover")
             verify(field && field.spec.kind === "toggle")
             compare(field.spec.label, "Fade hovered panel")
         }
         function test_updateControls() {
-            const settings = createTemporaryObject(settingsComponent, fixture, {page: 7})
+            const settings = createTemporaryObject(settingsComponent, fixture, {page: Lookout.Settings.AboutPage})
             mouseClick(findChild(settings, "checkUpdates"))
             verify(api.updater.checked)
             mouseClick(findChild(settings, "installUpdate"))
@@ -147,11 +162,14 @@ Item {
             const previousUpdate = api.updater.state
             api.settings = Object.assign({}, previous, {version: "1.0.0-rc.4", build: "internal-build"})
             api.updater.state = {status: "", canCheck: true, version: ""}
-            const settings = createTemporaryObject(settingsComponent, fixture, {page: 7})
+            const settings = createTemporaryObject(settingsComponent, fixture, {page: Lookout.Settings.AboutPage})
             compare(findChild(settings, "installedVersion").text, "lookout 1.0.0-rc.4")
             const notes = findChild(settings, "currentPatchNotes")
             verify(notes.visible)
             compare(notes.text, api.releaseNotes)
+            const guide = findChild(settings, "lookoutGuide")
+            verify(guide.visible)
+            verify(guide.text.includes("Windows 10 (1903 and up)"))
             verify(findChild(settings, "checkUpdates").visible)
             verify(!findChild(settings, "installUpdate").visible)
             api.updater.state = {status: "lookout is up to date.", canCheck: true, version: ""}
@@ -161,7 +179,7 @@ Item {
         }
 
         function test_thumbnailAlertPreview() {
-            const settings = createTemporaryObject(settingsComponent, fixture, {page: 1})
+            const settings = createTemporaryObject(settingsComponent, fixture, {page: Lookout.Settings.PanelsPage})
             verify(settings)
             const field = findChild(settings, "setting_showAlertIcon")
             verify(field)
@@ -178,16 +196,16 @@ Item {
 
         function test_thumbnailPlacementOnPanels() {
             const previous = api.settings
-            const settings = createTemporaryObject(settingsComponent, fixture, {page: 1})
+            const settings = createTemporaryObject(settingsComponent, fixture, {page: Lookout.Settings.PanelsPage})
             verify(settings)
             const panels = findChild(findChild(settings, "setting_thumbnailPosition"), "choiceControl")
             compare(panels.currentText, "Above metrics")
             api.applyEdits = true
             panels.activated(3)
             tryVerify(() => api.settings.values.thumbnailPosition === 3)
-            settings.page = 3
+            settings.page = Lookout.Settings.PlacementPage
             verify(!findChild(settings, "setting_thumbnailPosition"))
-            settings.page = 1
+            settings.page = Lookout.Settings.PanelsPage
             const restored = findChild(findChild(settings, "setting_thumbnailPosition"), "choiceControl")
             compare(restored.currentText, "Right of metrics")
             api.applyEdits = false
@@ -209,7 +227,8 @@ Item {
         }
 
         function test_followObsDisablesAppearance() {
-            const settings = createTemporaryObject(settingsComponent, fixture, {page: 2})
+            const settings = createTemporaryObject(settingsComponent, fixture,
+                {page: Lookout.Settings.PanelsPage, width: 1440})
             verify(settings)
             const field = findChild(settings, "setting_logoTheme")
             verify(field)
@@ -238,7 +257,8 @@ Item {
             api.settings = Object.assign({}, previous, {values: {
                 panelDesign: "minimal", logoTheme: 2, backgroundOpacity: 100, blurAmount: 0
             }})
-            const settings = createTemporaryObject(settingsComponent, fixture, {page: 2})
+            const settings = createTemporaryObject(settingsComponent, fixture,
+                {page: Lookout.Settings.PanelsPage, width: 1440})
             verify(settings)
             const row = findChild(settings, "setting_logoTheme")
             const choice = findChild(row, "choiceControl")
@@ -268,7 +288,7 @@ Item {
         function test_customScaleCanBeEditedFromPreset() {
             const previous = api.settings
             api.settings = Object.assign({}, previous, {values: {panelScale: 1, customSizePercent: 86}})
-            const settings = createTemporaryObject(settingsComponent, fixture, {page: 3})
+            const settings = createTemporaryObject(settingsComponent, fixture, {page: Lookout.Settings.PlacementPage})
             verify(settings)
             const row = findChild(settings, "setting_customSizePercent")
             const spin = findChild(row, "numberControl")
@@ -291,7 +311,7 @@ Item {
 
         function test_dockSwitchesAndDrag() {
             const previous = api.settings
-            const settings = createTemporaryObject(settingsComponent, fixture, {page: 6})
+            const settings = createTemporaryObject(settingsComponent, fixture, {page: Lookout.Settings.DockPage})
             verify(settings)
             const first = findChild(settings, "dockButton_settings")
             const last = findChild(settings, "dockButton_hide")
@@ -309,10 +329,15 @@ Item {
             compare(api.lastValue, 2)
             const enabled = findChild(first, "dockButtonSwitch")
             const disabled = findChild(available, "dockButtonSwitch")
+            const originalY = first.y
             verify(enabled.checked && !disabled.checked)
             mouseClick(enabled)
             compare(api.lastValue, "remove")
             compare(api.lastKey, "settings")
+            api.settings = Object.assign({}, previous, {dockOrder: ["show", "hide"]})
+            compare(findChild(settings, "dockButton_settings"), first)
+            compare(first.y, originalY)
+            verify(!enabled.checked && !source.visible)
             mouseClick(disabled)
             compare(api.lastValue, "add")
             compare(api.lastKey, "thumbnail")
@@ -322,7 +347,8 @@ Item {
             compare(api.lastAction, "dockLabels")
             compare(api.lastValue, true)
             api.settings = Object.assign({}, previous, {dockLabels: true,
-                dockOrder: ["hide", "thumbnail", "settings", "show"]})
+                dockOrder: ["hide", "thumbnail", "settings", "show"],
+                dockButtonOrder: ["hide", "thumbnail", "settings", "show"]})
             compare(mode.currentText, "Icons and text labels")
             const newlyEnabled = findChild(settings, "dockButton_thumbnail")
             verify(findChild(newlyEnabled, "dockDragHandle").visible)

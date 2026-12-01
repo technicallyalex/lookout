@@ -340,7 +340,7 @@ struct LookoutTestAccess {
   checkState(GetForegroundWindow()==hoverWindow,"activate a normal desktop window for hover QA");
   SetCursorPos(outsidePanel.x,outsidePanel.y);
   dock.settings_.setValue("hideOnHover",true);dock.settings_.setValue("blurAmount",50);
-  dock.notify("Encoder overload","Hover test",true);dock.settings_.setValue("untilDismiss",true);
+  dock.notify("Encoder overload","Hover test",true,true);
   dock.refreshPanel();wait(250);
   GetWindowRect(target.window,&panelRect);
   const auto hoverLocal=dock.stats_->mapTo(dock.badge_,dock.stats_->rect().center());
@@ -672,11 +672,11 @@ struct LookoutTestAccess {
   dock.activateAction(0);wait(250);
   dock.settings_.setValue("statsDisplay",0);dock.settings_.setValue("textStats",true);
   dock.settings_.setValue("iconVisibility",2);dock.settings_.setValue("graphVisibility",0);
-  dock.settings_.setValue("showThumbnail",true);dock.settings_.setValue("untilDismiss",true);
+  dock.settings_.setValue("showThumbnail",true);
   dock.settings_.setValue("graph/encoder",2);dock.settings_.setValue("graph/memory",1);
   dock.quick_->settingsCommand({{"action","panelOrder"},{"key","stats"},{"value",0}});
   dock.quick_->settingsCommand({{"action","panelOrder"},{"key","alert"},{"value",1}});
-  dock.notify("Encoder overload","Sorting preview",true);wait(300);
+  dock.notify("Encoder overload","Sorting preview",true,true);wait(300);
   const auto sortedScene=dock.quick_->snapshot();QMap<QString,QJsonObject> sortedCards;
   for(const auto &entry:sortedScene["cards"].toArray()){
    const auto card=entry.toObject();const auto id=card["id"].toString();
@@ -807,7 +807,7 @@ struct LookoutTestAccess {
   dock.notify("Network interruption","Connection lost",true);checkState(dock.activeIcons_->hasAlerts() && dock.activeIcons_->iconCount()==activeCount,"network alert highlights its existing icon");dock.dismissAlert();checkState(dock.activeIcons_->iconCount()==activeCount,"dismiss keeps active status icons");
   dock.recordingActive_=dock.streamingActive_=false;dock.notify("Storage full","No recording space",true);checkState(dock.activeIcons_->roles()==QStringList{"alert:storage"},"idle alert displays the relevant icon alone");dock.activateAction(2);checkState(!dock.badge_->isVisible() && dock.alerts_.isEmpty(),"Disable panel suppresses the icon overlay and alerts");
   dock.settings_.setValue("statsDisplay",5);dock.settings_.setValue("panelMode",1);dock.refreshPanel();checkState(dock.activeIcons_->iconCount()==LookoutDock::StatCount && dock.activeIcons_->roles().contains("replay") && !dock.activeIcons_->isHidden(),"all-icons mode retains every status including replay while idle");dock.notify("Storage full","No space",true);checkState(dock.activeIcons_->iconCount()==LookoutDock::StatCount && dock.activeIcons_->toolTip().contains("Storage full"),"all-icons alerts highlight the existing relevant glyph without duplicating it");if(!qEnvironmentVariableIsEmpty("LOOKOUT_GPU_CAPTURE")){QApplication::processEvents();checkState(dock.badge_->grab().save(qEnvironmentVariable("LOOKOUT_GPU_CAPTURE")+".all-icons.png"),"all-icons native layout screenshot");}dock.dismissAlert();dock.replayActive_=true;dock.settings_.setValue("statsDisplay",4);dock.refreshPanel();checkState(dock.activeIcons_->roles().contains("replay") && !dock.activeIcons_->roles().contains("bitrate"),"active-icons mode includes the running replay buffer without recording or streaming bitrate");dock.replayActive_=false;
-  dock.settings_.setValue("untilDismiss",true);
+
   for(int mode:{4,5}){format(dock,mode);dock.settings_.setValue("panelMode",1);dock.recordingActive_=dock.streamingActive_=dock.cameraActive_=dock.replayActive_=true;dock.notify("Storage full","No space",true);dock.notify("Encoder issue","Skipped frames",true);dock.notify("Network issue","Disconnected",true);dock.refreshPanel();
    const QStringList metrics{"recording","storage","streaming","encoder","camera","network","cpu","memory","disk-time","bitrate","replay"};
    for(const auto &id:metrics){
@@ -829,7 +829,7 @@ struct LookoutTestAccess {
   for(const auto &key:dock.settings_.allKeys())saved[key]=dock.settings_.value(key);
   dock.settings_.setValue("statsDisplay",0);
   dock.settings_.setValue("panelMode",1);
-  dock.settings_.setValue("untilDismiss",true);
+
   dock.settings_.setValue("showThumbnail",true);
   dock.settings_.setValue("showAlertIcon",true);
   dock.settings_.setValue("graph/encoder",LookoutDock::GraphFull);
@@ -883,7 +883,7 @@ struct LookoutTestAccess {
   format(dock,1);dock.recordingActive_=dock.streamingActive_=true;dock.recordingBitrate_=12000000;dock.streamingBitrate_=6000000;record->setChecked(false);live->setChecked(false);dock.refreshPanel();checkState(dock.bitrates_->hasActiveOutputs(),"bitrate graph follows outputs independently of status readings");record->setChecked(true);live->setChecked(true);
   dock.graphs_->append({240000,{1,2,3}});dock.updateBitrateCard();dock.dialog_->findChild<QPushButton*>("clearHistory")->click();checkState(dock.graphs_->sampleCount()==0 && dock.bitrates_->sampleCount()==0,"Clear history clears metrics and bitrate together");
   dock.settings_.setValue("thumbnailPosition",2);dock.savePreset("QA layout");dock.settings_.setValue("thumbnailPosition",3);checkState(dock.loadPreset("QA layout") && dock.settings_.value("thumbnailPosition").toInt()==2 && dock.dialog_->findChild<QComboBox*>("thumbnailPosition")->currentIndex()==2,"presets restore thumbnail arrangement and its control");
-  dock.settings_.setValue("untilDismiss",false);dock.settings_.setValue("seconds",2);dock.notify("QA critical","test",true);checkState(dock.dismiss_.interval()==2000,"configured short critical duration is respected");dock.settings_.setValue("untilDismiss",true);dock.notify("QA retained","test",true);dock.dialog_->findChild<QPushButton*>("dismissCurrentAlerts")->click();checkState(dock.alerts_.isEmpty() && !dock.alertActive_,"retained notifications have a reachable dismiss action");
+  dock.notify("QA critical","test",true);checkState(dock.dismiss_.interval()==6000,"event notices use the automatic duration");dock.notify("QA retained","test",true,true);dock.dialog_->findChild<QPushButton*>("dismissCurrentAlerts")->click();checkState(dock.alerts_.isEmpty() && !dock.alertActive_,"retained notifications have a reachable dismiss action");
   for(int mode:{0,4,5}){
    dock.settings_.setValue("showThumbnail",true);format(dock,mode);dock.refreshPanel();
    checkState(dock.thumbnailEnabled() && !dock.previewCard_->isHidden(),"enabled thumbnail survives every display mode");
@@ -967,7 +967,7 @@ struct LookoutTestAccess {
   dock.settings_.setValue("panelMode",1);dock.settings_.setValue("showInCaptures",true);
   dock.settings_.setValue("independentCards",false);dock.settings_.setValue("showThumbnail",true);
   dock.settings_.setValue("textStats",true);dock.settings_.setValue("iconVisibility",2);
-  dock.settings_.setValue("graphVisibility",0);dock.settings_.setValue("untilDismiss",true);
+  dock.settings_.setValue("graphVisibility",0);
   dock.settings_.setValue("cardSpacing",11);dock.metricsVisible_=true;
   for(const auto &metric:HistoryGraphs::metrics)dock.settings_.setValue(QString("graph/")+metric.id,0);
   dock.settings_.setValue("graph/encoder",2);dock.settings_.setValue("graph/memory",1);
@@ -1018,7 +1018,7 @@ struct LookoutTestAccess {
   dock.settings_.sync();dock.refreshPanel();
  }
  static void exercise(LookoutDock &dock){
-  const char *dockButtons[]={"showPanels","hidePanels","cycleDefaultPositions","cyclePositionPresets","displayMode","lookoutSettings"};
+  const char *dockButtons[]={"showPanels","hidePanels","cycleDefaultPositions","cyclePositionPresets","panelControls","lookoutSettings"};
   for(const char *name:dockButtons){auto *button=dock.findChild<QPushButton*>(name);checkState(button && button->text().isEmpty() && !button->toolTip().isEmpty() && !button->accessibleName().isEmpty(),"dock is icon-only with accessible action labels");}
   for(const QSize size:{QSize(237,36),QSize(132,68),QSize(100,68),QSize(68,100),QSize(43,196),QSize(237,36)}){
    dock.resize(size);dock.show();QApplication::processEvents();
@@ -1064,6 +1064,14 @@ struct LookoutTestAccess {
              dock.dockButtons_["lookoutSettings"]->isHidden(),"dock actions can be added once, removed, and reordered");
   QSettings persisted(dock.settings_.fileName(),QSettings::IniFormat);
   checkState(persisted.value("dockButtons").toStringList()==dock.dockOrder_,"dock order is saved immediately");
+  const auto buttonOrder=dock.dockButtonOrder_;
+  const auto enabledOrder=dock.dockOrder_;
+  dock.editDockOrder("toggleThumbnail","remove");
+  persisted.sync();
+  checkState(dock.dockButtonOrder_==buttonOrder && persisted.value("dockButtonOrder").toStringList()==buttonOrder &&
+             !dock.dockOrder_.contains("toggleThumbnail"),"disabling keeps the saved row and hides only its dock button");
+  dock.editDockOrder("toggleThumbnail","add");
+  checkState(dock.dockOrder_==enabledOrder,"re-enabling restores the previous dock position");
   dock.resize(100,68);QApplication::processEvents();
   checkState(dock.dockButtons_["toggleThumbnail"]->pos()==QPoint(36,36),"custom order controls visual placement");
   const bool thumbnail=dock.thumbnailEnabled();
@@ -1090,7 +1098,7 @@ struct LookoutTestAccess {
   logoMode->setCurrentIndex(2);checkState(dock.brandingDark_ && dock.dialog_->findChild<QLabel*>("lookoutBadge")->pixmap().cacheKey()!=lightKey && !dock.findChild<QPushButton*>("lookoutSettings")->icon().isNull(),"dark logo updates About and dock settings button");logoMode->setCurrentIndex(0);checkState(dock.brandingDark_==dock.darkLogo(),"system logo resolves current operating system preference");
   const auto brandLight=LookoutBrand::badge(false,256).toImage(),brandDark=LookoutBrand::badge(true,256).toImage();checkState(brandLight.pixelColor(0,0).alpha()==0 && brandDark.pixelColor(0,0).alpha()==0,"arch logo preserves transparent outside corners");checkState(brandLight.pixelColor(128,244).lightness()<100 && brandDark.pixelColor(128,244).lightness()>180,"connected foreground follows light and dark identity palettes");const QColor window=brandLight.pixelColor(137,132);checkState(window==QColor("#7b6971"),"light-mode windows match the rear mountain without sky slivers");const QColor core=brandLight.pixelColor(96,106);checkState(core.red()>core.green()*1.5 && core.red()>core.blue()*1.5,"tally retains a predominantly red recording-light identity");const auto retina=LookoutBrand::badge(true,64,2);checkState(retina.width()==128 && retina.devicePixelRatio()==2,"logo renders at physical display density");
   if(!qEnvironmentVariableIsEmpty("LOOKOUT_SCREENSHOT")){const QString path=qEnvironmentVariable("LOOKOUT_SCREENSHOT");checkState(brandLight.save(path+".brand-light.png") && brandDark.save(path+".brand-dark.png"),"production logo previews");LookoutBrand::wordmark(false,QSize(600,160),2).save(path+".wordmark-light.png");LookoutBrand::wordmark(true,QSize(600,160),2).save(path+".wordmark-dark.png");for(int size:{16,24,32,64}){LookoutBrand::badge(false,size,2).save(path+QString(".brand-light-%1.png").arg(size));LookoutBrand::badge(true,size,2).save(path+QString(".brand-dark-%1.png").arg(size));}}
-  for(int i=0;i<5;++i){auto *button=dock.dialog_->findChild<QPushButton*>(QString("sizePreset%1").arg(i));checkState(button && !button->menu(),"size presets are plain buttons");}auto *custom=dock.dialog_->findChild<QSpinBox*>("customSizePercent");checkState(custom!=nullptr,"one editable custom size field");const int priorWidth=dock.settings_.value("panelWidth").toInt();custom->setValue(125);const int customWidth=dock.settings_.value("panelWidth").toInt();dock.dialog_->findChild<QPushButton*>("sizePreset0")->click();dock.dialog_->findChild<QPushButton*>("sizePreset4")->click();checkState(dock.settings_.value("panelWidth").toInt()==customWidth && custom->value()==125,"custom size survives switching to a standard preset and back");dock.settings_.setValue("panelWidth",priorWidth);dock.settings_.setValue("panelScale",4);dock.settings_.setValue("customScale",1);dock.refreshPanel();auto *diskWarning=dock.dialog_->findChild<QDoubleSpinBox*>("gib");checkState(diskWarning && diskWarning->minimum()>0,"storage warning must be greater than zero");checkState(!dock.dialog_->findChild<QWidget*>("storageApproach") && !dock.dialog_->findChild<QWidget*>("qualityApproach"),"percentage based approach settings are removed");
+  for(int i=0;i<5;++i){auto *button=dock.dialog_->findChild<QPushButton*>(QString("sizePreset%1").arg(i));checkState(button && !button->menu(),"size presets are plain buttons");}auto *custom=dock.dialog_->findChild<QSpinBox*>("customSizePercent");checkState(custom!=nullptr,"one editable custom size field");const int priorWidth=dock.settings_.value("panelWidth").toInt();custom->setValue(125);const int customWidth=dock.settings_.value("panelWidth").toInt();dock.dialog_->findChild<QPushButton*>("sizePreset0")->click();dock.dialog_->findChild<QPushButton*>("sizePreset4")->click();checkState(dock.settings_.value("panelWidth").toInt()==customWidth && custom->value()==125,"custom size survives switching to a standard preset and back");dock.settings_.setValue("panelWidth",priorWidth);dock.settings_.setValue("panelScale",4);dock.settings_.setValue("customScale",1);dock.refreshPanel();auto *diskWarning=dock.dialog_->findChild<QSpinBox*>("storageWarningPercent");checkState(diskWarning && diskWarning->minimum()>0,"storage warning must be greater than zero");checkState(!dock.dialog_->findChild<QWidget*>("storageApproach") && !dock.dialog_->findChild<QWidget*>("qualityApproach"),"percentage based approach settings are removed");
   auto render=[](double pulse,double intensity,double spread){QImage image(300,180,QImage::Format_ARGB32_Premultiplied);image.fill(Qt::transparent);QPainter painter(&image);LookoutVisuals::paintGlow(painter,QRectF(60,60,180,60),QColor("#ffd43b"),pulse,intensity,spread);painter.end();return image;};
   const auto bright=render(1,1,32),dim=render(0.15,1,32),narrow=render(1,1,8),off=render(1,0,32);
   checkState(bright.pixelColor(61,61).alpha()>0,"glow continues smoothly through rounded corner cutouts");
@@ -1163,15 +1171,36 @@ struct LookoutTestAccess {
   LookoutVisuals::roundWidget(dock.preview_,LookoutVisuals::PreviewRadius);checkState(!dock.preview_->mask().contains(QPoint(0,0)),"native thumbnail has rounded clipping");
   dock.settings_.setValue("panelWidth",originalPanelWidth);
   dock.settings_.setValue("thumbnailWidth",180);
-  const qint64 previousFree=dock.freeBytes_;
-  dock.settings_.setValue("gib",20);dock.freeBytes_=10LL*1024*1024*1024;
+  const qint64 previousFree=dock.freeBytes_,previousTotal=dock.totalBytes_;
+  dock.settings_.setValue("storageWarningPercent",20);dock.totalBytes_=100LL*1024*1024*1024;dock.freeBytes_=10LL*1024*1024*1024;
   checkState(std::abs(dock.metricRisk(1)-0.5)<0.001 && dock.glowRisk()>0,"approaching threshold requests glow");
   dock.settings_.setValue("glowWarningColor","#22aaee");dock.settings_.setValue("glowCriticalColor","#ff3355");
   checkState(dock.warningColor(0).name()=="#22aaee" && dock.warningColor(1).name()=="#ff3355","custom glow endpoints");
   dock.freeBytes_=20LL*1024*1024*1024;dock.updateStats();checkState(dock.metricRisk(1)==0 && dock.statValues_[1]->styleSheet().contains("#22aaee"),"storage warning begins at the configured positive value");dock.freeBytes_=1;dock.updateStats();checkState(dock.statValues_[1]->styleSheet().contains("#22aaee") && dock.statValues_[1]->text()=="<0.1 GiB","positive remaining space stays warning colored and never rounds to zero");dock.freeBytes_=0;dock.updateStats();checkState(dock.metricRisk(1)==1 && dock.statValues_[1]->styleSheet().contains("#ff3355"),"storage becomes critical only when no bytes remain");
   dock.freeBytes_=50LL*1024*1024*1024;checkState(dock.glowRisk()<0,"healthy metrics do not request persistent glow");dock.updateStats();checkState(dock.statValues_[1]->styleSheet().isEmpty(),"healthy stat inherits OBS theme");
   dock.reconnectAlarm_=true;checkState(dock.metricRisk(5)==1,"stream interruption is urgent");dock.reconnectAlarm_=false;
-  dock.freeBytes_=previousFree;dock.updateStats();checkState(dock.statNames_[1]->text()=="Disk space" && dock.statValues_[0]->text()=="Inactive","compact stats labels and OBS output status");
+  dock.dismissAlert();
+  dock.freeBytes_=20LL*1024*1024*1024;
+  dock.updateStorageAlert();
+  checkState(dock.alerts_.contains("Storage running low") && !dock.alerts_["Storage running low"].critical,
+             "recording disk warns exactly at the configured percentage");
+  dock.freeBytes_=0;
+  dock.updateStorageAlert();
+  checkState(dock.alerts_.contains("Recording disk full") && dock.alerts_["Recording disk full"].critical &&
+             !dock.alerts_.contains("Storage running low"),"disk full replaces the warning with a critical alert");
+  dock.notify("Stream reconnected","Connection restored");
+  dock.dismiss_.stop();
+  QMetaObject::invokeMethod(&dock.dismiss_,"timeout",Qt::DirectConnection);
+  checkState(dock.alerts_.contains("Recording disk full") && !dock.alerts_.contains("Stream reconnected"),
+             "a brief event expiring leaves an ongoing disk alert visible");
+  dock.freeBytes_=1;
+  dock.updateStorageAlert();
+  checkState(!dock.alerts_.contains("Recording disk full") && dock.alerts_.contains("Storage running low"),
+             "freeing a small amount of space clears the full alert and restores the warning");
+  dock.freeBytes_=21LL*1024*1024*1024;
+  dock.updateStorageAlert();
+  checkState(dock.alerts_.isEmpty() && !dock.alertActive_,"storage warnings clear automatically after recovery");
+  dock.freeBytes_=previousFree;dock.totalBytes_=previousTotal;dock.updateStats();checkState(dock.statNames_[1]->text()=="Disk space" && dock.statValues_[0]->text()=="Inactive","compact stats labels and OBS output status");
   checkState(!dock.settings_.value("showInCaptures",false).toBool(),"capture visibility is private by default");
   obs_source_info sourceInfo{};sourceInfo.id="monitor_capture";sourceInfo.type=OBS_SOURCE_TYPE_INPUT;
   sourceInfo.get_name=[](void *){return "Test Display Capture";};sourceInfo.create=[](obs_data_t *,obs_source_t *source)->void *{return source;};sourceInfo.destroy=[](void *){};
@@ -1215,16 +1244,35 @@ struct LookoutTestAccess {
   checkState(dock.settings_.value("positionX").toInt()==333,"dock cycles remaining presets after a deletion");
   dock.removePreset("Second position");
   checkState(!presets->isEnabled(),"dock preset button disables when no saved positions remain");
-  auto *display=dock.findChild<QPushButton*>("displayMode")->menu();
-  const int previousMode=dock.displayMode();
-  display->aboutToShow();
-  checkState(display->actions().size()==3,"dock lists Icons, Active icons and Custom");
-  for(auto *item:display->actions())checkState(item->isChecked()==(item->data().toInt()==previousMode),"dock marks the current display mode");
-  for(auto *item:display->actions()){
-   item->trigger();
-   checkState(dock.displayMode()==item->data().toInt() && dock.panelMode()==2 && !dock.thumbnailEnabled(),"dock display changes preserve panel visibility and thumbnail settings");
+  auto *panels=dock.dockButtons_["panelControls"]->menu();
+  const auto panelActions=panels->actions();
+  checkState(panelActions.size()==4,"dock exposes the four panel visibility controls");
+  const auto panelPreferences=dock.settings_.allKeys();
+  QMap<QString,QVariant> savedPreferences;
+  for(const auto &key:{"statsDisplay","iconVisibility","graphVisibility","textStats","graph/cpu"})
+   if(panelPreferences.contains(key))savedPreferences.insert(key,dock.settings_.value(key));
+  dock.setDisplayMode(0);
+  dock.setContentPreference("textStats",true);
+  dock.settings_.setValue("graph/cpu",LookoutDock::GraphMini);
+  panels->aboutToShow();
+  checkState(panelActions[1]->isChecked(),"dock reads the current text stats preference");
+  panelActions[1]->trigger();
+  checkState(!dock.textStatsEnabled() && !dock.dockButtons_["toggleTextStats"]->isChecked(),
+             "the menu and standalone stats button share the saved preference");
+  for(int index:{2,3}){
+   auto *submenu=panelActions[index]->menu();
+   for(auto *item:submenu->actions()){
+    item->trigger();
+    const auto current=index==2?dock.iconVisibility():dock.graphVisibility();
+    checkState(current==item->data().toInt() && dock.panelMode()==2 && !dock.thumbnailEnabled(),
+               "dock changes the selected visibility without affecting overlay mode or thumbnail");
+   }
   }
-  dock.setDisplayMode(previousMode);
+  checkState(dock.graphMode("cpu")==LookoutDock::GraphMini,"global graph visibility preserves per-metric detail");
+  for(const auto &key:{"statsDisplay","iconVisibility","graphVisibility","textStats","graph/cpu"}){
+   if(savedPreferences.contains(key))dock.settings_.setValue(key,savedPreferences.value(key));
+   else dock.settings_.remove(key);
+  }
   dock.settings_.setValue("showThumbnail",true);dock.metricsVisible_=false;dock.settings_.setValue("showAlertIcon",true);dock.information_->hide();dock.preview_->setVisible(true);dock.previewCard_->show();dock.alertActive_=true;dock.lastAlertTitle_="Storage running low";dock.alerts_.insert(dock.lastAlertTitle_,{"Low space",false});dock.place(dock.badge_,"");
   checkState(dock.badge_->width()==dock.preview_->width()+32 && dock.badge_->height()==dock.preview_->height()+32,"thumbnail card has uniform inner and outer padding");
   checkState(!dock.alertIcon_->isHidden() && dock.alertIcon_->property("alertRole").toString()=="storage","offending alert icon overlays thumbnail");
@@ -1235,9 +1283,9 @@ struct LookoutTestAccess {
   checkState(releases && releases->openExternalLinks() &&
              releases->text().contains("https://github.com/technicallyalex/lookout/releases"),
              "About links to the official release page");
-  dock.findChild<QCheckBox*>("untilDismiss")->setChecked(true);
-  dock.notify("Storage running low","1 GiB available",true);
-  checkState(dock.alertActive_ && !dock.dismiss_.isActive(),"sticky alert has no expiry timer");
+  dock.dismissAlert();
+  dock.notify("Storage running low","1 GiB available",false,true);
+  checkState(dock.alertActive_ && !dock.dismiss_.isActive(),"ongoing alert has no expiry timer");
   dock.sampleNetwork(100,0,false,false,true);
   dock.sampleNetwork(200,10,false,true,true);
   checkState(dock.alerts_.contains("Stream quality degraded"),"network loss notification");
@@ -1245,12 +1293,13 @@ struct LookoutTestAccess {
   checkState(dock.alerts_.contains("Stream disconnected"),"reconnect notification");
   checkState(dock.alerts_.contains("Storage running low"),"simultaneous alerts retained");
   dock.sampleNetwork(300,10,false,true,true);
-  checkState(dock.alerts_.contains("Stream reconnected"),"recovery notification");
+  checkState(dock.alerts_.contains("Stream reconnected") && !dock.alerts_.contains("Stream disconnected") &&
+             !dock.alerts_.contains("Stream quality degraded"),"network recovery replaces stale alerts with a short notice");
   dock.activateAction(0);
   dock.dismissAlert();checkState(!dock.alertActive_ && dock.alerts_.isEmpty(),"dismiss clears alerts");
   checkState(dock.stats_->isVisibleTo(dock.information_) && dock.badgeText_->isHidden(),"persistent mode returns to compact status rows");
   dock.activateAction(1);
-  dock.findChild<QCheckBox*>("untilDismiss")->setChecked(false);
+
   dock.notify("Test","Timed notification");checkState(dock.dismiss_.isActive(),"timed alerts expire");dock.dismissAlert();
   checkState(dock.badge_->isHidden(),"nonpersistent panel hides after dismiss");
   checkState(dock.findChild<QPushButton*>("previewWarningGlow") && dock.findChild<QPushButton*>("previewCriticalGlow"),"separate color preview controls");
@@ -1285,8 +1334,8 @@ struct LookoutTestAccess {
   QWidget *dragTarget=dock.statNames_[1];const QPointF local=dragTarget->rect().center(),global=dragTarget->mapToGlobal(local.toPoint());QMouseEvent dragPress(QEvent::MouseButtonPress,local,global,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(dragTarget,&dragPress);QMouseEvent dragMove(QEvent::MouseMove,local+QPointF(18,24),global+QPointF(18,24),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(dragTarget,&dragMove);QMouseEvent dragRelease(QEvent::MouseButtonRelease,local+QPointF(18,24),global+QPointF(18,24),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(dragTarget,&dragRelease);checkState(dock.settings_.value("cardPositions").toMap().contains("stats") && !dock.dragging_,"dragging a stat label persists its independent card position");
   auto positions=dock.settings_.value("cardPositions").toMap();positions["stats"]=QPointF(.2,.3);dock.settings_.setValue("cardPositions",positions);dock.place(dock.badge_,"");checkState(dock.cardGeometry_.contains("stats") && dock.cardGeometry_.contains("encoder"),"independent card geometry stays addressable");independent->setChecked(false);checkState(dock.information_->layout()->isEnabled() && dock.graphViews_[1]->isHidden(),"grouped layout resumes automatic placement");dock.findChild<QPushButton*>("stopAlertPreview")->click();format(dock,0);
   checkState(dock.dockOrder_.size()==6 &&
-   dock.findChild<QPushButton*>("displayMode")->menu(),
-   "dock contains only the six panel controls and the display mode menu");
+   dock.findChild<QPushButton*>("panelControls")->menu(),
+   "dock contains six default controls including the Panels menu");
   checkState(!dock.dialog_->findChild<QComboBox*>("statsDisplay") && dock.dialog_->findChild<QGroupBox*>("metrics"),"Metrics and Graphs replace the old display-specific controls");dock.settings_.setValue("panelMode",0);format(dock,5);checkState(dock.panelMode()==0,"presentation does not override panel visibility");dock.settings_.setValue("panelMode",1);format(dock,0);
   checkState(!dock.dialog_->findChild<QComboBox*>("animationStyle") && !dock.dialog_->findChild<QPushButton*>("previewMotion"),"transition settings removed");
   dock.settings_.setValue("showBitrate",false);dock.refreshPanel();checkState(dock.statNames_[LookoutDock::BitrateStat]->isHidden(),"bitrate reading has its own toggle");dock.settings_.setValue("showBitrate",true);dock.refreshPanel();
@@ -1409,12 +1458,15 @@ int main(int argc,char **argv){
   QSettings legacy(temp.filePath("legacy-metrics.ini"),QSettings::IniFormat);
   legacy.setValue("statsDisplay",6);
   legacy.setValue("iconVisible/network",false);
+  legacy.setValue("dockButtons",QStringList{"lookoutSettings","displayMode","toggleMetrics"});
   legacy.sync();
   LookoutDock migrated(legacy.fileName());
   legacy.sync();
   check(legacy.value("statsDisplay").toInt()==0 && legacy.value("graph/storage").toInt()==1 &&
         legacy.value("graph/bitrate").toInt()==1 && legacy.value("graph/replay").toInt()==1 &&
         legacy.value("graph/network",0).toInt()==0,"existing mini chart preferences migrate to Custom");
+  check(legacy.value("dockButtons").toStringList()==QStringList{"lookoutSettings","panelControls","toggleTextStats"},
+        "updated dock controls retain their saved slots");
  }
  for(const bool enabled:{false,true}){
   QSettings legacy(temp.filePath(enabled?"blur-on.ini":"blur-off.ini"),QSettings::IniFormat);

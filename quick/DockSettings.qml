@@ -7,6 +7,7 @@ ColumnLayout {
     required property var controller
     required property var options
     required property var order
+    property var buttonOrder: order
     required property bool showLabels
     required property color surface
     required property color edge
@@ -16,8 +17,8 @@ ColumnLayout {
     readonly property string orderAction: panelEditor ? "panelOrder" : "dockButton"
     spacing: 12
 
-    readonly property var onDock: order.map(id => options.find(option => option.id === id)).filter(Boolean)
-    readonly property var available: options.filter(option => !order.includes(option.id))
+    readonly property var orderedOptions: buttonOrder.map(id => options.find(option => option.id === id))
+        .filter(Boolean).concat(options.filter(option => !buttonOrder.includes(option.id)))
 
     RowLayout {
         visible: !editor.panelEditor
@@ -47,12 +48,12 @@ ColumnLayout {
         border.color: editor.edge
 
         function targetAt(y) {
-            for (let i = 0; i < editor.onDock.length; ++i) {
+            for (let i = 0; i < entries.count; ++i) {
                 const row = entries.itemAt(i)
                 if (y < row.y + row.height)
                     return i
             }
-            return editor.onDock.length - 1
+            return entries.count - 1
         }
 
         function endDrag() {
@@ -70,7 +71,7 @@ ColumnLayout {
                 font.bold: true
             }
             Label {
-                text: editor.panelEditor ? "Drag to reorder. Hidden panels keep their place. Reordering resets individual card positions." : "Drag to reorder"
+                text: editor.panelEditor ? "Drag to reorder. Hidden panels keep their place. Reordering resets individual card positions." : "Drag to reorder. Hidden buttons keep their place."
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 color: editor.dark ? "#b0b8c6" : "#515a67"
@@ -79,12 +80,12 @@ ColumnLayout {
             }
             Repeater {
                 id: entries
-                model: editor.onDock.concat(editor.available)
+                model: editor.orderedOptions.length
                 delegate: Item {
                     id: entry
-                    required property var modelData
                     required property int index
-                    readonly property bool placed: index < editor.onDock.length
+                    readonly property var modelData: editor.orderedOptions[index]
+                    readonly property bool placed: editor.order.includes(modelData.id)
                     objectName: (editor.panelEditor ? "panelOrder_" : "dockButton_") + modelData.id
                     Layout.fillWidth: true
                     Layout.minimumHeight: 32
@@ -97,7 +98,7 @@ ColumnLayout {
                             id: handle
                             objectName: editor.panelEditor ? "panelDragHandle" : "dockDragHandle"
                             visible: entry.placed
-                            enabled: editor.onDock.length > 1
+                            enabled: entries.count > 1
                             Layout.preferredWidth: 24
                             Layout.preferredHeight: 26
                             Accessible.name: "Reorder " + entry.modelData.label
