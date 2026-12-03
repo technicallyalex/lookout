@@ -27,7 +27,7 @@ jobs:
           $root = $PWD.Path
           $obs = Join-Path $root 'obs-source'
           $sdk = Join-Path $env:RUNNER_TEMP 'lookout-obs-sdk'
-          cmake --preset windows-x64 -S $obs -G 'Visual Studio 17 2022' -DENABLE_BROWSER=OFF -DENABLE_PLUGINS=OFF -DENABLE_SCRIPTING=OFF
+          cmake --preset windows-x64 -S $obs -G 'Visual Studio 18 2026' -DENABLE_BROWSER=OFF -DENABLE_PLUGINS=OFF -DENABLE_SCRIPTING=OFF
           cmake --build "$obs/build_x64" --config RelWithDebInfo --parallel 4
           cmake --install "$obs/build_x64" --config RelWithDebInfo --component Development --prefix $sdk
           $obsQtConfig = Get-ChildItem -Path $root -Recurse -Filter Qt6Config.cmake -File | Where-Object FullName -Match '[\\/]\.deps[\\/]' | Select-Object -First 1
@@ -46,9 +46,9 @@ jobs:
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           $crt = Get-ChildItem -Path "$vs/VC/Redist/MSVC/*/x64/Microsoft.VC*.CRT" -Directory | Sort-Object FullName -Descending | Select-Object -First 1
           if (!$crt) { throw 'Visual C++ redistributable payload unavailable' }
-          cmake -S . -B build -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_PREFIX_PATH=$sdk;$obsQt"
+          cmake -S . -B build -G 'Visual Studio 18 2026' -A x64 "-DCMAKE_PREFIX_PATH=$sdk;$obsQt"
           cmake --build build --config RelWithDebInfo --parallel 4
-          cmake -S quick -B build-quick -G 'Visual Studio 17 2022' -A x64 "-DCMAKE_PREFIX_PATH=$qt"
+          cmake -S quick -B build-quick -G 'Visual Studio 18 2026' -A x64 "-DCMAKE_PREFIX_PATH=$qt"
           cmake --build build-quick --config RelWithDebInfo --parallel 4
           $env:PATH = "$qt/bin;$env:PATH"
           $env:QT_QPA_PLATFORM = 'minimal'
