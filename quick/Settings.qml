@@ -85,7 +85,11 @@ Control {
                 toggle("textStats","Show text stats"),
                 Object.assign(choice("iconVisibility","Icons",visibilityOptions),
                     {note:"Active shows icons for running OBS outputs and their related metrics."}),
-                stat("recording"),stat("streaming"),stat("camera","virtual-camera")]),
+                stat("recording"),stat("streaming"),stat("camera","virtual-camera"),
+                stat("replay"),graph("replay"),
+                stat("storage"),graph("storage"),
+                stat("encoder"),graph("encoder"),
+                stat("network"),graph("network")]),
             group("Panel appearance", [
                 choice("panelDesign","Colors",["Follow OBS","Violet","lookout","Teal","Amber"],["obs","layered","minimal","studio","signal"]),
                 {kind:"choice",key:"logoTheme",label:"Appearance",options:["System","Light","Dark"],
@@ -94,16 +98,11 @@ Control {
                      "). Choose another Colors preset to change appearance." : ""},
                 number("backgroundOpacity","Card opacity (%)",0,100),
                 number("blurAmount","Blur amount (%)",0,100)]),
-            group("Graphs", [
+            group("Graphs and system metrics", [
                 Object.assign(choice("graphVisibility","Show graphs",visibilityOptions),
                     {note:"Active shows selected graphs while their related OBS output is running."}),
                 choice("chartLines","Chart line design",["Line","Filled area","Stepped","Line with grid"],["line","area","stepped","grid"]),
-                choice("chartDetail","Chart detail",["Full info","Minimal"])]),
-            group("Metric icons and graphs", [
-                stat("replay"),graph("replay"),
-                stat("storage"),graph("storage"),
-                stat("encoder"),graph("encoder"),
-                stat("network"),graph("network"),
+                choice("chartDetail","Chart detail",["Full info","Minimal"]),
                 stat("bitrate","graphs","showBitrate"),graph("bitrate"),
                 stat("cpu"),graph("cpu"),
                 stat("memory"),graph("memory"),
