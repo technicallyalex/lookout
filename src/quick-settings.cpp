@@ -194,7 +194,10 @@ void QuickPanelBridge::publishSettings()
   {"transitionPreview",transitionPreviewActive()},
   {"dark",obs_frontend_is_theme_dark()},{"logoDark",dock.darkLogo()},
   {"palette",paletteJson(obsPalette)},{"captureStatus",dock.captureStatus_},
-  {"version",QStringLiteral(LOOKOUT_VERSION)},{"build",QStringLiteral(LOOKOUT_BUILD)}};
+  {"version",QStringLiteral(LOOKOUT_VERSION)},{"build",QStringLiteral(LOOKOUT_BUILD)},
+  {"canRestartObs",dock.ready_ && !dock.transitioningOutputs_ &&
+   !dock.recordingActive_ && !dock.streamingActive_ && !dock.replayActive_ && !dock.cameraActive_},
+  {"portableObs",QCoreApplication::arguments().contains("--portable") || QCoreApplication::arguments().contains("-p")}};
  const auto bytes=QJsonDocument(state).toJson(QJsonDocument::Compact);
  if(bytes==lastSettings_)return;
  send({{"type","settings"},{"state",state},{"open",lastSettings_.isEmpty()}});
@@ -203,6 +206,25 @@ void QuickPanelBridge::publishSettings()
 
 void QuickPanelBridge::settingsCommand(const QJsonObject &message)
 {
+ if(message["action"]=="restartObs"){
+  QTimer::singleShot(0,this,[this]{
+   const auto decline=[this](const QString &reason){send({{"type","updateRestartDeclined"},{"reason",reason}});};
+   if(!settingsOpen_ || !dock_->ready_){
+    decline("OBS is not available for an automatic restart.");
+    return;
+   }
+   if(dock_->transitioningOutputs_ || obs_frontend_recording_active() || obs_frontend_streaming_active() ||
+      obs_frontend_replay_buffer_active() || obs_frontend_virtualcam_active()){
+    decline("OBS has an active output. lookout left it running.");
+    return;
+   }
+   auto *window=static_cast<QWidget*>(obs_frontend_get_main_window());
+   const QPointer<QuickPanelBridge> bridge(this);
+   if((!window || QApplication::activeModalWidget() || !window->close()) && bridge)
+    decline("OBS did not close automatically.");
+  });
+  return;
+ }
  if(!settingsOpen_)return;
  auto &dock=*dock_;
  const QString action=message["action"].toString();

@@ -11,6 +11,7 @@
 #include <QJsonObject>
 #include <cstdio>
 #include <cstdlib>
+#include <qt_windows.h>
 
 void check(bool condition,const char *message){
  if(!condition){std::fprintf(stderr,"FAIL: %s\n",message);std::exit(1);}
@@ -59,6 +60,29 @@ struct LookoutUpdateTestAccess {
   if(launches!=1 || !updater.queued_)std::fprintf(stderr,"Download status: %s; launches=%d\n",qPrintable(updater.status_),launches);
   check(launches==1 && updater.queued_ && updater.state()["progress"].toInt()==100,"verified download queues exactly one installation");
   updater.install();updater.check();check(launches==1 && !updater.busy_,"queued updates cannot start duplicate downloads");
+
+  LookoutUpdater restarting;
+  restarting.configure("1.0.0-rc.2",1234,true,true);
+  restarting.downloadDirectory_=directory.path();
+  restarting.release_=updater.release_;
+  bool requested=false;
+  QEventLoop restartLoop;
+  QObject::connect(&restarting,&LookoutUpdater::restartRequested,&restartLoop,[&]{requested=true;restartLoop.quit();});
+  restarting.launchInstaller_=[&](const QString &,const QStringList &args,const QString &){
+   check(args.size()==5 && args[0]=="--wait-for-obs" && args[1]=="1234" &&
+         args[2]=="--restart-event" && args[4]=="--restart-portable","restart passes the exact OBS PID and portable mode");
+   QTimer::singleShot(50,&restarting,[&,name=args[3]]{
+    check(!requested && restarting.queued_,"OBS stays open until setup acknowledges restart");
+    const auto event=OpenEventW(EVENT_MODIFY_STATE,FALSE,reinterpret_cast<const wchar_t *>(name.utf16()));
+    check(event && SetEvent(event),"installer acknowledges support on the restart event");
+    CloseHandle(event);
+   });
+   return true;
+  };
+  QTimer::singleShot(3000,&restartLoop,&QEventLoop::quit);
+  restarting.install(true);
+  restartLoop.exec();
+  check(requested && restarting.queued_ && !restarting.restartReady_.handle(),"verified installer acknowledgment requests exactly one OBS restart");
  }
 };
 int main(int argc,char **argv){

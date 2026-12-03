@@ -1379,6 +1379,7 @@ bool obs_frontend_streaming_active(){read();return streaming;}
 bool obs_frontend_replay_buffer_active(){read();return replayTesting;}
 obs_output_t *obs_frontend_get_replay_buffer_output(){read();return obs_output_get_ref(replayTestOutput);}
 bool obs_frontend_virtualcam_active(){read();return false;}
+void *obs_frontend_get_main_window(){return nullptr;}
 obs_output_t *obs_frontend_get_recording_output(){read();++outputReads;return nullptr;}
 obs_output_t *obs_frontend_get_streaming_output(){read();check(streaming,"idle streaming output must not be requested");++outputReads;return nullptr;}
 void obs_frontend_recording_start(){} void obs_frontend_recording_stop(){}

@@ -8,6 +8,8 @@
 #include <QStandardPaths>
 #include <QDir>
 #include <QProcess>
+#include <QUuid>
+#include <qt_windows.h>
 #include <algorithm>
 
 namespace {
@@ -39,14 +41,40 @@ LookoutUpdater::LookoutUpdater(QObject *parent):QObject(parent),network_(this),
  downloadDirectory_(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)+"/lookout/updates"),
  launchInstaller_([](const QString &file,const QStringList &args,const QString &directory){
   return QProcess::startDetached(file,args,directory);
- }){}
-void LookoutUpdater::configure(const QString &version,quint32 obsPid){
- if(installed_==version && obsPid_==obsPid)return;
- installed_=version;obsPid_=obsPid;emit changed();
+ }){
+ restartDeadline_.setSingleShot(true);
+ connect(&restartReady_,&QWinEventNotifier::activated,this,[this]{
+  clearRestartEvent();
+  status_="Closing OBS for the update. Setup will reopen it when installation finishes.";
+  emit changed();
+  emit restartRequested();
+ });
+ connect(&restartDeadline_,&QTimer::timeout,this,[this]{
+  clearRestartEvent();
+  restartDeclined("This installer did not confirm automatic restart.");
+ });
+}
+LookoutUpdater::~LookoutUpdater(){clearRestartEvent();}
+void LookoutUpdater::clearRestartEvent(){
+ restartDeadline_.stop();
+ restartReady_.setEnabled(false);
+ if(const auto handle=restartReady_.handle()){
+  restartReady_.setHandle(nullptr);
+  CloseHandle(handle);
+ }
+}
+void LookoutUpdater::restartDeclined(const QString &reason){
+ if(!queued_)return;
+ status_=reason+" Close OBS when you're ready to install.";
+ emit changed();
+}
+void LookoutUpdater::configure(const QString &version,quint32 obsPid,bool canRestart,bool portable){
+ if(installed_==version && obsPid_==obsPid && canRestart_==canRestart && portable_==portable)return;
+ installed_=version;obsPid_=obsPid;canRestart_=canRestart;portable_=portable;emit changed();
 }
 QVariantMap LookoutUpdater::state() const {
  return {{"status",status_},{"busy",busy_},{"queued",queued_},{"progress",progress_},
-  {"version",release_.version},{"notes",release_.notes},
+  {"version",release_.version},{"notes",release_.notes},{"canRestart",canRestart_},
   {"canCheck",!installed_.isEmpty() && !busy_ && !queued_},
   {"canInstall",!release_.version.isEmpty() && !busy_ && !queued_ && obsPid_!=0}};
 }
@@ -97,6 +125,7 @@ LookoutUpdater::Release LookoutUpdater::selectRelease(const QJsonArray &releases
  return best;
 }
 void LookoutUpdater::fail(const QString &message){
+ clearRestartEvent();
  download_.reset();reply_=nullptr;busy_=false;progress_=-1;status_=message;emit changed();
 }
 void LookoutUpdater::check(){
@@ -130,7 +159,7 @@ void LookoutUpdater::consumeDownload(){
  const int progress=int(received_*100/release_.size);
  if(progress!=progress_){progress_=progress;emit changed();}
 }
-void LookoutUpdater::install(){
+void LookoutUpdater::install(bool restart){
  if(busy_ || queued_ || release_.version.isEmpty() || !obsPid_)return;
  const QString directory=downloadDirectory_;
  if(!QDir().mkpath(directory)){fail("Could not create the lookout update folder.");return;}
@@ -142,7 +171,7 @@ void LookoutUpdater::install(){
  auto *reply=network_.get(request(QUrl(release_.url)));reply_=reply;
  reply->setReadBufferSize(1024*1024);
  connect(reply,&QNetworkReply::readyRead,this,&LookoutUpdater::consumeDownload);
- connect(reply,&QNetworkReply::finished,this,[this,reply,path,directory]{
+ connect(reply,&QNetworkReply::finished,this,[this,reply,path,directory,restart]{
   reply->deleteLater();consumeDownload();
   if(!downloadError_.isEmpty()){fail(downloadError_);return;}
   if(reply->error()!=QNetworkReply::NoError){fail("Download failed. "+reply->errorString());return;}
@@ -152,11 +181,26 @@ void LookoutUpdater::install(){
   }
   if(!download_->commit()){fail("Could not finish saving the update. Close any other lookout installer and try again.");return;}
   download_.reset();reply_=nullptr;
-  if(!launchInstaller_(path,{"--wait-for-obs",QString::number(obsPid_)},directory)){
+  QStringList args{"--wait-for-obs",QString::number(obsPid_)};
+  if(restart && canRestart_){
+   const QString eventName="Local\\lookout-restart-"+QUuid::createUuid().toString(QUuid::WithoutBraces);
+   if(const auto handle=CreateEventW(nullptr,TRUE,FALSE,reinterpret_cast<const wchar_t *>(eventName.utf16()))){
+    restartReady_.setHandle(handle);
+    args<< "--restart-event" << eventName;
+    if(portable_)args<<"--restart-portable";
+   }
+  }
+  if(!launchInstaller_(path,args,directory)){
    fail("Could not start the update installer. Try downloading the release from GitHub.");return;
   }
   busy_=false;queued_=true;progress_=100;
-  status_="Download complete. Close OBS to install, then wait for lookout setup to finish before reopening OBS.";
+  if(restartReady_.handle()){
+   status_="Download complete. Preparing to restart OBS…";
+   restartReady_.setEnabled(true);
+   restartDeadline_.start(10000);
+  }else{
+   status_="Download complete. Close OBS to install, then wait for lookout setup to finish before reopening OBS.";
+  }
   emit changed();
  });
 }

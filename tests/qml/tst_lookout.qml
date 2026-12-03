@@ -15,8 +15,9 @@ Item {
                 version: "1.0.0-rc.4", notes: "Example patch notes"})
             property bool checked: false
             property bool installed: false
+            property bool restartRequested: false
             function check() { checked = true }
-            function install() { installed = true }
+            function install(restart) { installed = true; restartRequested = restart }
         }
         property var settings: ({
             dark: true,
@@ -188,6 +189,12 @@ Item {
             verify(api.updater.installed)
             compare(findChild(settings, "updatePatchNotes").text, "Example patch notes")
             const previous = api.updater.state
+            const restart = findChild(settings, "restartObsForUpdate")
+            verify(!restart.enabled && !api.updater.restartRequested)
+            api.updater.state = Object.assign({}, previous, {canRestart: true})
+            mouseClick(restart)
+            mouseClick(findChild(settings, "installUpdate"))
+            verify(api.updater.restartRequested)
             const progress = findChild(settings, "updateProgress")
             const percent = findChild(settings, "updatePercent")
             api.updater.state = Object.assign({}, previous, {busy: true, progress: 41, canInstall: false})

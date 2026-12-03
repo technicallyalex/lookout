@@ -230,6 +230,7 @@ private:
  QWidget *information_;
  QBoxLayout *panelLayout_;
  bool recordingActive_=false, streamingActive_=false, cameraActive_=false;
+ unsigned transitioningOutputs_=0;
  static constexpr int HotkeyCount=8;
  obs_hotkey_id keys_[HotkeyCount];
  struct Key { LookoutDock *self; int action; } keyData_[HotkeyCount];

@@ -550,6 +550,21 @@ void LookoutDock::event(obs_frontend_event e, void *data) {
   self->ready_=true; self->setEnabled(true); self->timer_.start(2000); self->tick(); return;
  }
  if(!self->ready_) return;
+ switch(e){
+ case OBS_FRONTEND_EVENT_STREAMING_STARTING:
+ case OBS_FRONTEND_EVENT_STREAMING_STOPPING:self->transitioningOutputs_|=1;return;
+ case OBS_FRONTEND_EVENT_STREAMING_STARTED:
+ case OBS_FRONTEND_EVENT_STREAMING_STOPPED:self->transitioningOutputs_&=~1u;break;
+ case OBS_FRONTEND_EVENT_RECORDING_STARTING:
+ case OBS_FRONTEND_EVENT_RECORDING_STOPPING:self->transitioningOutputs_|=2;return;
+ case OBS_FRONTEND_EVENT_RECORDING_STARTED:
+ case OBS_FRONTEND_EVENT_RECORDING_STOPPED:self->transitioningOutputs_&=~2u;break;
+ case OBS_FRONTEND_EVENT_REPLAY_BUFFER_STARTING:
+ case OBS_FRONTEND_EVENT_REPLAY_BUFFER_STOPPING:self->transitioningOutputs_|=4;return;
+ case OBS_FRONTEND_EVENT_REPLAY_BUFFER_STARTED:
+ case OBS_FRONTEND_EVENT_REPLAY_BUFFER_STOPPED:self->transitioningOutputs_&=~4u;break;
+ default:break;
+ }
  if(e==OBS_FRONTEND_EVENT_THEME_CHANGED){
   QMetaObject::invokeMethod(self,[self]{
    if(!self->ready_)return;

@@ -84,6 +84,7 @@ public:
   connect(&motionTimer_,&QTimer::timeout,this,[this]{advanceTransition();});
   settingsFit.setSingleShot(true);
   connect(&settingsFit,&QTimer::timeout,this,[this]{fitSettings(false);});
+  connect(&updater_,&LookoutUpdater::restartRequested,this,[this]{setting("restartObs");});
  }
  ~Controller(){
   if(settingsView){
@@ -179,7 +180,8 @@ public:
  }
  void acceptSettings(const QJsonObject &state,bool open){
   settings_=state.toVariantMap();
-  updater_.configure(state["version"].toString(),updaterParent_);
+  updater_.configure(state["version"].toString(),updaterParent_,
+                     state["canRestartObs"].toBool(),state["portableObs"].toBool());
   emit settingsChanged();
   if(!open){
    updateSettingsIcon();
@@ -456,7 +458,7 @@ int main(int argc,char **argv){
  QCommandLineParser args;args.addOption(QCommandLineOption(QStringLiteral("socket"),QStringLiteral("Local endpoint"),QStringLiteral("endpoint")));args.addOption(QCommandLineOption(QStringLiteral("token"),QStringLiteral("Session token"),QStringLiteral("token")));args.addOption(QCommandLineOption(QStringLiteral("parent"),QStringLiteral("OBS process"),QStringLiteral("pid")));args.process(app);if(args.value("socket").isEmpty() || args.value("token").isEmpty() || args.value("parent").isEmpty())return 1;
  Controller c;c.updaterParent_=args.value("parent").toUInt();c.parent=OpenProcess(SYNCHRONIZE,FALSE,c.updaterParent_);if(!c.parent)return 1;c.heartbeat.start();
  QObject::connect(&c.socket,&QLocalSocket::connected,&c,[&]{c.send({{"type","hello"},{"version",1},{"token",args.value("token")}});});QObject::connect(&c.socket,&QLocalSocket::disconnected,&app,&QCoreApplication::quit);
- QObject::connect(&c.socket,&QLocalSocket::readyRead,&c,[&]{c.incoming+=c.socket.readAll();if(c.incoming.size()>2*1024*1024){app.exit(3);return;}for(int end;(end=c.incoming.indexOf('\n'))>=0;){auto line=c.incoming.left(end);c.incoming.remove(0,end+1);QJsonParseError error;auto document=QJsonDocument::fromJson(line,&error);if(error.error!=QJsonParseError::NoError){app.exit(3);return;}auto object=document.object();c.heartbeat.restart();if(object["type"]=="quit"){app.quit();return;}if(object["type"]=="scene")c.accept(object["scene"].toObject());else if(object["type"]=="settings")c.acceptSettings(object["state"].toObject(),object["open"].toBool());}});
+ QObject::connect(&c.socket,&QLocalSocket::readyRead,&c,[&]{c.incoming+=c.socket.readAll();if(c.incoming.size()>2*1024*1024){app.exit(3);return;}for(int end;(end=c.incoming.indexOf('\n'))>=0;){auto line=c.incoming.left(end);c.incoming.remove(0,end+1);QJsonParseError error;auto document=QJsonDocument::fromJson(line,&error);if(error.error!=QJsonParseError::NoError){app.exit(3);return;}auto object=document.object();c.heartbeat.restart();if(object["type"]=="quit"){app.quit();return;}if(object["type"]=="scene")c.accept(object["scene"].toObject());else if(object["type"]=="settings")c.acceptSettings(object["state"].toObject(),object["open"].toBool());else if(object["type"]=="updateRestartDeclined")c.updater_.restartDeclined(object["reason"].toString());}});
  QTimer watchdog;watchdog.setInterval(500);QObject::connect(&watchdog,&QTimer::timeout,&c,[&]{if((!c.colorPickerOpen && c.heartbeat.elapsed()>5000) || WaitForSingleObject(c.parent,0)!=WAIT_TIMEOUT){c.view.hide();c.hideBackdrops();app.quit();}});watchdog.start();
  c.socket.connectToServer(args.value("socket"));return app.exec();
 }

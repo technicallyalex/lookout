@@ -52,13 +52,27 @@ ColumnLayout {
         }
     }
     RowLayout {
+        visible: !!root.state.version && !root.state.queued
         Button {
             objectName: "installUpdate"
-            text: "Download and install after OBS closes"
-            visible: !!root.state.version && !root.state.queued
+            text: restart.checked && root.state.canRestart ? "Download and restart OBS" : "Download and install after OBS closes"
+            visible: parent.visible
             enabled: !!root.state.canInstall
-            onClicked: root.updater.install()
+            onClicked: root.updater.install(restart.checked && !!root.state.canRestart)
         }
+    }
+    CheckBox {
+        id: restart
+        objectName: "restartObsForUpdate"
+        visible: !!root.state.version && !root.state.queued
+        enabled: !!root.state.canInstall && !!root.state.canRestart
+        text: "Close and reopen OBS automatically"
+    }
+    Label {
+        Layout.fillWidth: true
+        visible: restart.visible && !root.state.canRestart && !root.state.busy
+        text: "Stop any active OBS outputs to enable automatic restart."
+        wrapMode: Text.WordWrap
     }
     Label {
         visible: !!root.state.version

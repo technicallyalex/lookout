@@ -64,6 +64,8 @@ Use the installer when upgrading from Release Candidate 1. It replaces the earli
 
 Open **About → Check for updates**. lookout checks the official GitHub repository for newer Windows releases, including release candidates. Review the patch notes, then choose **Download and install after OBS closes**. The installer downloads and verifies first. Close OBS when your recording, stream, or replay session is safe to stop, and wait for the installer to finish before reopening OBS. Your saved settings and layouts carry over.
 
+Choose **Close and reopen OBS automatically** to let a compatible installer restart OBS after the download is verified. Automatic restart is available while OBS outputs are idle. If an output starts during the download, lookout leaves OBS running and waits for you to close it.
+
 ## Game and capture compatibility
 
 Use **borderless fullscreen** for the most reliable overlay visibility. Games set to fullscreen can also work when Windows **Fullscreen Optimizations** are enabled and Windows presents the game in borderless mode. When Windows reports true exclusive fullscreen, lookout pauses its panels and live thumbnail. While the overlay is visible, the thumbnail and effects use some GPU resources. [Microsoft’s guide to fullscreen modes](https://devblogs.microsoft.com/directx/demystifying-full-screen-optimizations/)
