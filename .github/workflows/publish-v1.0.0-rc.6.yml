@@ -27,7 +27,7 @@ jobs:
           $root = $PWD.Path
           $obs = Join-Path $root 'obs-source'
           $sdk = Join-Path $env:RUNNER_TEMP 'lookout-obs-sdk'
-          cmake --preset windows-x64 -S $obs -G 'Visual Studio 18 2026' -DENABLE_BROWSER=OFF -DENABLE_PLUGINS=OFF -DENABLE_SCRIPTING=OFF
+          cmake --preset windows-x64 -S $obs -G 'Visual Studio 18 2026' -DENABLE_BROWSER=OFF -DENABLE_PLUGINS=OFF -DENABLE_SCRIPTING=OFF -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF
           cmake --build "$obs/build_x64" --config RelWithDebInfo --parallel 4
           cmake --install "$obs/build_x64" --config RelWithDebInfo --component Development --prefix $sdk
           $obsQtConfig = Get-ChildItem -Path $root -Recurse -Filter Qt6Config.cmake -File | Where-Object FullName -Match '[\\/]\.deps[\\/]' | Select-Object -First 1
