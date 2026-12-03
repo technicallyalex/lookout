@@ -1,6 +1,7 @@
 cmake_minimum_required(VERSION 3.28)
 project(lookout-ui VERSION 1.0.0 LANGUAGES CXX RC)
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_AUTORCC ON)
 find_package(Qt6 6.8 REQUIRED COMPONENTS Quick QuickControls2 Network Svg)
