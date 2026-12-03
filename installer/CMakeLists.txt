@@ -11,4 +11,4 @@ add_executable(Install-Lookout WIN32 main.cpp "${CMAKE_CURRENT_BINARY_DIR}/paylo
 set_property(TARGET Install-Lookout PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
 target_compile_features(Install-Lookout PRIVATE cxx_std_17)
 target_compile_definitions(Install-Lookout PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
-target_link_libraries(Install-Lookout PRIVATE shell32 ole32 user32)
+target_link_libraries(Install-Lookout PRIVATE shell32 ole32 user32 uuid)

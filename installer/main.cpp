@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include <windows.h>
 #include <shellapi.h>
+#include <shlobj.h>
 #include <objbase.h>
 #include <filesystem>
 #include <fstream>
@@ -9,6 +10,35 @@
 #include <cstdio>
 namespace fs=std::filesystem;
 namespace {
+class SetupProgress {
+public:
+ explicit SetupProgress(bool visible){
+  if(!visible)return;
+  initialized_=SUCCEEDED(CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED));
+  if(!initialized_)return;
+  if(FAILED(CoCreateInstance(CLSID_ProgressDialog,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&dialog_))))return;
+  dialog_->SetTitle(L"lookout setup");
+  started_=SUCCEEDED(dialog_->StartProgressDialog(nullptr,nullptr,
+      PROGDLG_MARQUEEPROGRESS|PROGDLG_NOTIME|PROGDLG_NOCANCEL,nullptr));
+  line(L"Preparing lookout files\u2026");
+ }
+ ~SetupProgress(){
+  if(dialog_){
+   if(started_)dialog_->StopProgressDialog();
+   dialog_->Release();
+  }
+  if(initialized_)CoUninitialize();
+ }
+ void line(const wchar_t *text){
+  if(started_)dialog_->SetLine(1,text,FALSE,nullptr);
+ }
+ SetupProgress(const SetupProgress &)=delete;
+ SetupProgress &operator=(const SetupProgress &)=delete;
+private:
+ IProgressDialog *dialog_=nullptr;
+ bool initialized_=false,started_=false;
+};
+
 bool extract(HINSTANCE instance,int id,const fs::path &file){
  const auto resource=FindResourceW(instance,MAKEINTRESOURCEW(id),RT_RCDATA);if(!resource)return false;
  const auto block=LoadResource(instance,resource);const auto data=static_cast<const char*>(LockResource(block));if(!data)return false;
@@ -54,9 +84,11 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR command,int){
  if(!silent && !queued && flags.find(L"--elevated")==std::wstring::npos && MessageBoxW(nullptr,L"Install lookout for OBS? Close OBS before continuing. Existing settings will be kept.",L"lookout setup",MB_OKCANCEL|MB_ICONINFORMATION)!=IDOK)return 0;
  int result=1;std::wstring status=L"lookout could not extract its installation files.";
  try{
+  SetupProgress progress(!silent);
   const auto parent=fs::canonical(fs::temp_directory_path());GUID guid{};wchar_t token[40]{};CoCreateGuid(&guid);StringFromGUID2(guid,token,40);const auto folder=parent/(std::wstring(L"lookout-setup-")+token);
   if(fs::create_directory(folder)){
    if(extract(instance,101,folder/L"payload.zip") && extract(instance,102,folder/L"install.ps1")){
+    progress.line(L"Verifying and installing lookout\u2026");
     wchar_t windows[MAX_PATH]{};GetSystemDirectoryW(windows,MAX_PATH);const auto powershell=fs::path(windows)/L"WindowsPowerShell/v1.0/powershell.exe";
     std::wstring cmd=L"\""+powershell.wstring()+L"\" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \""+(folder/L"install.ps1").wstring()+L"\""+(verify?L" -VerifyOnly":L"");
     STARTUPINFOW startup{};startup.cb=sizeof(startup);PROCESS_INFORMATION process{};

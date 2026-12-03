@@ -32,19 +32,30 @@ ColumnLayout {
         textFormat: Text.PlainText
         wrapMode: Text.WordWrap
     }
-    ProgressBar {
+    RowLayout {
         Layout.fillWidth: true
-        visible: !!root.state.busy
-        indeterminate: root.state.progress < 0
-        from: 0
-        to: 100
-        value: root.state.progress || 0
+        visible: !!root.state.busy || !!root.state.queued
+        ProgressBar {
+            id: updateProgress
+            objectName: "updateProgress"
+            Layout.fillWidth: true
+            Accessible.name: "Update download progress"
+            indeterminate: root.state.progress === undefined || root.state.progress < 0
+            from: 0
+            to: 100
+            value: indeterminate ? 0 : root.state.progress
+        }
+        Label {
+            objectName: "updatePercent"
+            visible: !updateProgress.indeterminate
+            text: Math.round(updateProgress.value) + "%"
+        }
     }
     RowLayout {
         Button {
             objectName: "installUpdate"
             text: "Download and install after OBS closes"
-            visible: !!root.state.version
+            visible: !!root.state.version && !root.state.queued
             enabled: !!root.state.canInstall
             onClicked: root.updater.install()
         }

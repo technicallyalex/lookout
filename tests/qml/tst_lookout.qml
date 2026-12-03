@@ -187,6 +187,18 @@ Item {
             mouseClick(findChild(settings, "installUpdate"))
             verify(api.updater.installed)
             compare(findChild(settings, "updatePatchNotes").text, "Example patch notes")
+            const previous = api.updater.state
+            const progress = findChild(settings, "updateProgress")
+            const percent = findChild(settings, "updatePercent")
+            api.updater.state = Object.assign({}, previous, {busy: true, progress: 41, canInstall: false})
+            verify(progress.visible && !progress.indeterminate)
+            compare(percent.text, "41%")
+            api.updater.state = Object.assign({}, api.updater.state, {progress: -1})
+            verify(progress.indeterminate && !percent.visible)
+            api.updater.state = Object.assign({}, previous, {queued: true, progress: 100, canInstall: false})
+            verify(progress.visible && !findChild(settings, "installUpdate").visible)
+            compare(percent.text, "100%")
+            api.updater.state = previous
         }
         function test_aboutCurrentRelease() {
             const previous = api.settings

@@ -146,6 +146,7 @@ void LookoutUpdater::install(){
   reply->deleteLater();consumeDownload();
   if(!downloadError_.isEmpty()){fail(downloadError_);return;}
   if(reply->error()!=QNetworkReply::NoError){fail("Download failed. "+reply->errorString());return;}
+  progress_=-1;status_="Verifying the update…";emit changed();
   if(received_!=release_.size || QString::fromLatin1(hash_.result().toHex())!=release_.digest){
    fail("The update failed verification. Check for updates and try again.");return;
   }
@@ -155,7 +156,7 @@ void LookoutUpdater::install(){
    fail("Could not start the update installer. Try downloading the release from GitHub.");return;
   }
   busy_=false;queued_=true;progress_=100;
-  status_="Update verified. Close OBS when your session is safe to stop. The installer will finish, then prompt you to reopen OBS.";
+  status_="Download complete. Close OBS to install, then wait for lookout setup to finish before reopening OBS.";
   emit changed();
  });
 }
