@@ -58,6 +58,8 @@ Use the installer when upgrading from Release Candidate 1. It replaces the earli
 2. Open **Docks → lookout** for quick access to the panel controls.
 3. In **Placement**, turn on **Edit panel placement** to drag or resize the cards. Save the layout as a preset if you want to switch back to it later.
 
+**Overlay missing in-game?** Try borderless fullscreen first. If you use OBS Display Capture, see [Game and capture compatibility](#game-and-capture-compatibility) for the capture methods that can hide the overlay.
+
 ## Updates
 
 Open **About → Check for updates**. lookout checks the official GitHub repository for newer Windows releases, including release candidates. Review the patch notes, then choose **Download and install after OBS closes**. The installer downloads and verifies first. Close OBS when your recording, stream, or replay session is safe to stop, and wait for the installer to finish before reopening OBS. Your saved settings and layouts carry over.
