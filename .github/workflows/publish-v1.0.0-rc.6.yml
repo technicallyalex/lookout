@@ -75,7 +75,10 @@ jobs:
           cmake -S quick -B build-quick -G 'Visual Studio 18 2026' -A x64 "-DCMAKE_PREFIX_PATH=$qt"
           cmake --build build-quick --config RelWithDebInfo --parallel 4
           $env:PATH = "$qt/bin;$env:PATH"
-          $env:QT_QPA_PLATFORM = 'minimal'
+          $env:QT_QPA_PLATFORM = 'minimal:enable_fonts'
+          $env:QT_PLUGIN_PATH = "$qt/plugins"
+          $env:QT_QPA_PLATFORM_PLUGIN_PATH = "$qt/plugins/platforms"
+          $env:QML_IMPORT_PATH = "$qt/qml"
           ctest --test-dir build-quick -C RelWithDebInfo --output-on-failure
           .\installer\package.ps1 -CMakeExe (Get-Command cmake).Source -QtSdk $qt -CrtDir $crt.FullName -QtLicenseDir $qtLicenses -Version '1.0.0-rc.6'
       - uses: actions/upload-artifact@v4
