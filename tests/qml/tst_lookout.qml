@@ -142,13 +142,22 @@ Item {
             compare(graphVisibility.currentText, "On")
             for (const control of [iconVisibility, graphVisibility])
                 compare(control.model, ["On", "Active", "Off"])
-            const fields = settings.sections.flatMap(section => section.fields)
+            let fields = []
+            for (const section of settings.sections)
+                fields = fields.concat(section.fields)
             for (const id of ["storage", "encoder", "network"]) {
                 const icon = findChild(settings, "setting_iconVisible/" + id).spec
                 const graph = findChild(settings, "setting_graph/" + id).spec
                 compare(icon.label, api.settings.statLabels[id] + " icon")
                 compare(graph.label, api.settings.statLabels[id] + " graph")
-                const iconIndex = fields.findIndex(field => field.key === icon.key)
+                let iconIndex = -1
+                for (let index = 0; index < fields.length; ++index) {
+                    if (fields[index].key === icon.key) {
+                        iconIndex = index
+                        break
+                    }
+                }
+                verify(iconIndex >= 0 && iconIndex < fields.length - 1)
                 compare(fields[iconIndex + 1].key, graph.key)
             }
             verify(settings.sections[5].panelOrder)
