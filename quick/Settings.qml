@@ -39,13 +39,13 @@ Control {
     function toggle(key,label,note,disabled) { return {kind:"toggle",key:key,label:label,note:note,disabled:disabled}; }
     function metric(key,label,icon) { return {kind:"toggle",key:key,label:label,icon:icon}; }
     function statLabel(id) { return (state.statLabels || {})[id] || ""; }
-    function stat(id,icon,key) { return metric(key || "iconVisible/"+id,statLabel(id),icon || id); }
+    function stat(id,icon,key) { return metric(key || "iconVisible/"+id,statLabel(id) + " icon",icon || id); }
     function alert(id,label,note) {
         return {kind:"preview",key:"alert"+id,label:label,note:note,value:id};
     }
     function choice(key,label,options,ids,disabled) { return {kind:"choice",key:key,label:label,options:options,ids:ids,disabled:disabled}; }
     function graph(id) {
-        const field=choice("graph/"+id,statLabel(id),["Off","Mini","Full"]);
+        const field=choice("graph/"+id,statLabel(id) + " graph",["Off","Mini","Full"]);
         field.icon=id === "bitrate" ? "graphs" : id;
         return field;
     }
@@ -85,9 +85,7 @@ Control {
                 toggle("textStats","Show text stats"),
                 Object.assign(choice("iconVisibility","Icons",visibilityOptions),
                     {note:"Active shows icons for running OBS outputs and their related metrics."}),
-                stat("recording"),stat("streaming"),stat("camera","virtual-camera"),stat("replay"),
-                stat("storage"),stat("encoder"),stat("network"),stat("bitrate","graphs","showBitrate"),
-                stat("cpu"),stat("memory"),stat("disk-time")]),
+                stat("recording"),stat("streaming"),stat("camera","virtual-camera")]),
             group("Panel appearance", [
                 choice("panelDesign","Colors",["Follow OBS","Violet","lookout","Teal","Amber"],["obs","layered","minimal","studio","signal"]),
                 {kind:"choice",key:"logoTheme",label:"Appearance",options:["System","Light","Dark"],
@@ -100,9 +98,16 @@ Control {
                 Object.assign(choice("graphVisibility","Show graphs",visibilityOptions),
                     {note:"Active shows selected graphs while their related OBS output is running."}),
                 choice("chartLines","Chart line design",["Line","Filled area","Stepped","Line with grid"],["line","area","stepped","grid"]),
-                choice("chartDetail","Chart detail",["Full info","Minimal"]),
-                graph("storage"),graph("encoder"),graph("network"),graph("cpu"),
-                graph("memory"),graph("disk-time"),graph("bitrate"),graph("replay")]),
+                choice("chartDetail","Chart detail",["Full info","Minimal"])]),
+            group("Metric icons and graphs", [
+                stat("replay"),graph("replay"),
+                stat("storage"),graph("storage"),
+                stat("encoder"),graph("encoder"),
+                stat("network"),graph("network"),
+                stat("bitrate","graphs","showBitrate"),graph("bitrate"),
+                stat("cpu"),graph("cpu"),
+                stat("memory"),graph("memory"),
+                stat("disk-time"),graph("disk-time")]),
             group("History", [
                 choice("graphWindow","Chart time range",["30 seconds","1 minute","5 minutes","15 minutes"],[30,60,300,900]),
                 action("clearHistory","Discard samples collected this session","Clear history")]),
