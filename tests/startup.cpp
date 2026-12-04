@@ -1011,8 +1011,13 @@ struct LookoutTestAccess {
              "individually movable cards use the saved order for automatic positions");
   dock.settings_.setValue("cardPositions",QVariantMap{{"stats",QPointF(.3,.7)}});
   dock.editPanelOrder("memory","move",0);
-  checkState(!dock.settings_.contains("cardPositions") && dock.panelOrder().first()=="memory",
-             "reordering individual cards applies the new layout instead of retaining conflicting positions");
+  checkState(dock.settings_.value("cardPositions").toMap().value("stats").toPointF()==QPointF(.3,.7)
+             && dock.panelOrder().first()=="memory" && dock.canUndoPanelOrder(),
+             "reordering preserves manually placed cards and supports undo");
+  dock.editPanelOrder("","undo");
+  checkState(dock.panelOrder()==order && !dock.canUndoPanelOrder()
+             && dock.settings_.value("cardPositions").toMap().value("stats").toPointF()==QPointF(.3,.7),
+             "undo restores the previous panel order without moving individually placed cards");
   dock.settings_.setValue("independentCards",false);dock.editPanelOrder("","reset");
   checkState(dock.badge_->layout()->isEnabled() && !dock.graphs_->isHidden(),"restoring defaults recovers the original grouped layout");
   dock.dismissAlert();dock.settings_.clear();

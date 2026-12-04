@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
-ColumnLayout {
+GridLayout {
     id: editor
     required property var controller
     required property var options
@@ -14,34 +14,97 @@ ColumnLayout {
     required property color ink
     required property bool dark
     property bool panelEditor: false
+    property bool wide: false
+    property bool canUndo: false
     readonly property string orderAction: panelEditor ? "panelOrder" : "dockButton"
-    spacing: 12
+    readonly property bool landscape: wide && !panelEditor
+    columns: landscape ? 2 : 1
+    columnSpacing: 14
+    rowSpacing: 12
 
     readonly property var orderedOptions: buttonOrder.map(id => options.find(option => option.id === id))
         .filter(Boolean).concat(options.filter(option => !buttonOrder.includes(option.id)))
 
-    RowLayout {
+    Rectangle {
+        objectName: "dockPreview"
         visible: !editor.panelEditor
+        Layout.row: editor.landscape ? 0 : 1
+        Layout.column: editor.landscape ? 1 : 0
+        Layout.alignment: Qt.AlignTop
         Layout.fillWidth: true
-        Label {
-            text: "Button display"
-            Layout.fillWidth: true
-        }
-        ComboBox {
-            objectName: "dockLabelMode"
-            Layout.preferredWidth: 180
-            model: ["Icons only", "Icons and text labels"]
-            currentIndex: editor.showLabels ? 1 : 0
-            Accessible.name: "Button display"
-            onActivated: index => editor.controller.setting("dockLabels", index === 1)
+        Layout.preferredWidth: editor.landscape ? 345 : 1
+        Layout.minimumWidth: editor.landscape ? 280 : 0
+        implicitHeight: previewContents.implicitHeight + 28
+        color: editor.surface
+        border.color: editor.edge
+        radius: 9
+        ColumnLayout {
+            id: previewContents
+            anchors.fill: parent
+            anchors.margins: 14
+            Label { text: "Dock preview"; font.bold: true }
+            RowLayout {
+                Layout.fillWidth: true
+                Label { text: "Button display"; Layout.fillWidth: true }
+                ComboBox {
+                    objectName: "dockLabelMode"
+                    Layout.preferredWidth: 155
+                    model: ["Icons only", "Icons and text labels"]
+                    currentIndex: editor.showLabels ? 1 : 0
+                    Accessible.name: "Button display"
+                    onActivated: index => editor.controller.setting("dockLabels", index === 1)
+                }
+            }
+            Flow {
+                objectName: "dockPreviewButtons"
+                Layout.fillWidth: true
+                Layout.preferredHeight: childrenRect.height
+                spacing: 5
+                Repeater {
+                    model: editor.orderedOptions.filter(option => editor.order.includes(option.id))
+                    delegate: Rectangle {
+                        required property var modelData
+                        width: previewButton.implicitWidth + 14
+                        height: 29
+                        color: Qt.tint(editor.surface, editor.dark ? "#16ffffff" : "#16000000")
+                        radius: 4
+                        RowLayout {
+                            id: previewButton
+                            anchors.centerIn: parent
+                            Glyph {
+                                role: modelData.icon
+                                dark: editor.dark
+                                ink: editor.ink
+                                Layout.preferredWidth: 15
+                                Layout.preferredHeight: 15
+                                sourceSize: Qt.size(45, 45)
+                            }
+                            Label { visible: editor.showLabels; text: modelData.label }
+                        }
+                    }
+                }
+            }
+            Label {
+                Layout.fillWidth: true
+                color: editor.ink
+                opacity: 0.78
+                wrapMode: Text.WordWrap
+                text: editor.order.length ? "Enabled buttons appear in this order and wrap as the dock narrows." :
+                    "Turn on a button to see it in the preview."
+            }
         }
     }
 
     Rectangle {
         id: card
+        objectName: editor.panelEditor ? "panelOrderList" : "dockButtonList"
         property int draggedIndex: -1
         property int targetIndex: -1
+        Layout.row: 0
+        Layout.column: 0
+        Layout.alignment: Qt.AlignTop
         Layout.fillWidth: true
+        Layout.preferredWidth: editor.landscape ? 585 : 1
         implicitHeight: rows.implicitHeight + 28
         radius: 10
         color: editor.surface
@@ -71,7 +134,7 @@ ColumnLayout {
                 font.bold: true
             }
             Label {
-                text: editor.panelEditor ? "Drag to reorder. Hidden panels keep their place. Reordering resets individual card positions." : "Drag to reorder. Hidden buttons keep their place."
+                text: editor.panelEditor ? "Drag to reorder. Hidden panels and individual positions are preserved." : "Drag to reorder. Hidden buttons keep their place."
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 color: editor.dark ? "#b0b8c6" : "#515a67"
@@ -88,7 +151,7 @@ ColumnLayout {
                     readonly property bool placed: editor.order.includes(modelData.id)
                     objectName: (editor.panelEditor ? "panelOrder_" : "dockButton_") + modelData.id
                     Layout.fillWidth: true
-                    Layout.minimumHeight: 32
+                    Layout.minimumHeight: editor.panelEditor ? 25 : 30
                     implicitHeight: row.implicitHeight
                     RowLayout {
                         id: row
@@ -186,17 +249,22 @@ ColumnLayout {
     }
 
     RowLayout {
+        Layout.row: editor.panelEditor || editor.landscape ? 1 : 2
+        Layout.column: 0
         Layout.fillWidth: true
-        Label {
-            Layout.fillWidth: true
-            text: "Open settings from Tools → lookout Settings."
-            visible: !editor.panelEditor
-            wrapMode: Text.WordWrap
-        }
+        Layout.preferredWidth: 1
         Button {
             objectName: editor.panelEditor ? "resetPanelOrder" : "resetDockButtons"
-            text: "Restore defaults"
+            text: editor.panelEditor ? "Restore default order" : "Restore default dock buttons"
             onClicked: editor.controller.setting(editor.orderAction, "reset")
+        }
+        Item { Layout.fillWidth: true }
+        Button {
+            objectName: "undoPanelOrder"
+            visible: editor.panelEditor && editor.canUndo
+            text: "Undo"
+            Accessible.name: "Undo panel order change"
+            onClicked: editor.controller.setting("panelOrder", "undo")
         }
     }
 }

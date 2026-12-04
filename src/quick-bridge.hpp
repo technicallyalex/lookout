@@ -53,6 +53,7 @@ private:
  QByteArray input_,lastScene_;
  QByteArray diagnostic_;
  QByteArray lastSettings_;
+ QString shortcutError_;
  bool settingsOpen_=false, capturingShortcut_=false;
  bool authenticated_=false,stopping_=false;
  bool overlayBlocked_=false;

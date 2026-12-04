@@ -123,7 +123,10 @@ private:
  void placeIndependent();
  void placeOrdered();
  QStringList panelOrder() const;
+ QVariantMap panelOrderState() const;
+ bool canUndoPanelOrder() const;
  void editPanelOrder(const QString &id,const QString &operation,int target=-1);
+ QVariantMap panelOrderBefore_, panelOrderAfter_;
  bool separateGraphCards() const;
  QMap<QString,QWidget*> movableCards() const;
  double panelScale() const;

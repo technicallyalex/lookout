@@ -40,6 +40,7 @@ Item {
         property string lastKey: ""
         property var lastValue
         property bool applyEdits: false
+        function captureShortcut(index) { shortcutIndex = index }
         function setting(action, value, key) {
             lastAction = action
             lastKey = key || ""
@@ -102,17 +103,45 @@ Item {
         function test_saveSettingsSnapshots() {
             if (!snapshotDirectory)
                 skip("Enable snapshots in the QA runner to save settings images")
+            const previous = api.settings
+            const previousUpdate = api.updater.state
+            const cards = [["thumbnail","Thumbnail","thumbnail"],["alert","Alerts","alerts"],["active-icons","Icons","layout"],
+                ["stats","Text stats","stats"],["bitrate","Bitrate graph","graphs"],["replay","Replay Buffer graph","replay"],
+                ["disk","Disk space graph","storage"],["encoder","Skipped frames graph","encoder"],["network","Dropped frames graph","network"],
+                ["cpu","CPU usage graph","cpu"],["memory","Memory usage graph","memory"],["disk-time","Disk full in graph","disk-time"]]
+            const values = Object.assign({}, previous.values, {thumbnail:true, thumbnailPosition:0, showAlertIcon:true, panelMode:1,
+                panelDesign:"obs", panelTransition:"fade", backgroundOpacity:75, blurAmount:30, chartLines:"area", graphWindow:300,
+                panelScale:1, customSizePercent:100, panelWidth:320, thumbnailWidth:280, offsetX:24, offsetY:24, cardSpacing:8,
+                snapDistance:6, snapCards:true, snapScreen:true, storage:true, storageWarningPercent:10, lifecycle:true, encoder:true,
+                network:true, glowEnabled:true, glowWarningColor:"#e8b83c", glowCriticalColor:"#e65465", glowIntensity:100,
+                glowSpread:24, glowSpeed:1})
+            for (const id of ["recording","streaming","camera","replay","storage","encoder","network","bitrate","cpu","memory","disk-time"]) {
+                values["iconVisible/"+id] = true
+                values["graph/"+id] = 2
+            }
+            api.settings = Object.assign({}, previous, {values:values, version:"1.0.0-rc.8", overlayStatus:"Panels enabled",
+                captureStatus:"Windows capture exclusion is on", editing:true, hasPreview:true, alertPreviewTitle:"Low free space",
+                canUndoPanelOrder:true, panelOptions:cards.map(c=>({id:c[0],label:c[1],icon:c[2]})), panelOrder:cards.map(c=>c[0])})
+            api.updater.state = {status:"Downloading update…", busy:true, progress:41, canRestart:true,
+                version:"Example update", notes:"Example patch notes"}
             const settings = createTemporaryObject(settingsComponent, fixture, {width: 1440})
             verify(settings)
-            for (let page = 0; page < settings.navigation.length; ++page) {
-                settings.page = page
-                settings.height = Math.min(fixture.height, settings.implicitHeight)
-                wait(0)
-                const path = snapshotDirectory + "/settings-" + settings.navigation[page].toLowerCase() + ".png"
-                let saved = false
-                verify(settings.grabToImage(result => { saved = result.saveToFile(path) }))
-                tryVerify(() => saved, 2000, path)
+            for (const compact of [false,true]) {
+                settings.width = compact ? 600 : 1440
+                settings.height = compact ? 760 : 820
+                api.settings = Object.assign({}, api.settings, {dark:!compact,
+                    palette:compact ? {background:"#eef0f3",accent:"#24588f"} : {background:"#23262c",accent:"#2d63ab"}})
+                for (let page = 0; page < settings.navigation.length; ++page) {
+                    settings.openPage(page)
+                    wait(0)
+                    const path = snapshotDirectory + (compact ? "/compact-" : "/settings-") + settings.navigation[page].toLowerCase() + ".png"
+                    let saved = false
+                    verify(settings.grabToImage(result => { saved = result.saveToFile(path) }))
+                    tryVerify(() => saved, 2000, path)
+                }
             }
+            api.settings = previous
+            api.updater.state = previousUpdate
         }
 
         function test_settingsPages() {
@@ -125,14 +154,14 @@ Item {
                 verify(settings.implicitHeight > 0, settings.navigation[page])
             }
             settings.page = Lookout.Settings.AlertsPage
-            verify(findChild(settings, "setting_glowWarningColor"))
+            verify(findChild(settings, "setting_glowWarningColor").spec.disabled)
             verify(findChild(settings, "setting_previewGlow"))
             settings.width = 800
             settings.page = Lookout.Settings.PanelsPage
             compare(settings.navigation[1], "Panels")
-            compare(settings.sections[0].title, "Thumbnail")
+            compare(settings.sections[0].title, "Metrics")
             verify(findChild(settings, "setting_thumbnail"))
-            compare(settings.sections[1].title, "Stats and icons")
+            compare(settings.sections[1].title, "Thumbnail")
             verify(!findChild(settings, "setting_presentation"))
             verify(findChild(settings, "setting_textStats"))
             verify(findChild(settings, "setting_chartLines"))
@@ -143,34 +172,30 @@ Item {
             compare(graphVisibility.currentText, "On")
             for (const control of [iconVisibility, graphVisibility])
                 compare(control.model, ["On", "Active", "Off"])
-            let fields = []
-            for (const section of settings.sections)
-                fields = fields.concat(section.fields)
             for (const id of ["storage", "encoder", "network"]) {
-                const icon = findChild(settings, "setting_iconVisible/" + id).spec
-                const graph = findChild(settings, "setting_graph/" + id).spec
-                compare(icon.label, api.settings.statLabels[id] + " icon")
-                compare(graph.label, api.settings.statLabels[id] + " graph")
-                let iconIndex = -1
-                for (let index = 0; index < fields.length; ++index) {
-                    if (fields[index].key === icon.key) {
-                        iconIndex = index
-                        break
-                    }
-                }
-                verify(iconIndex >= 0 && iconIndex < fields.length - 1)
-                compare(fields[iconIndex + 1].key, graph.key)
+                const row = findChild(settings, "setting_metric/" + id)
+                verify(findChild(row, "setting_iconVisible/" + id))
+                verify(findChild(row, "setting_graph/" + id))
             }
-            verify(settings.sections[5].panelOrder)
+            verify(settings.sections[4].panelOrder)
             verify(findChild(settings, "setting_panelDesign"))
             compare(settings.columnCount, 1)
             settings.width = 1080
             compare(settings.columnCount, 2)
             wait(0)
-            const twoColumnHeight = settings.implicitHeight
             settings.width = 1440
             compare(settings.columnCount, 3)
-            tryVerify(() => settings.implicitHeight < twoColumnHeight)
+            verify(findChild(settings, "sidebarNavigation"))
+            settings.width = 600
+            compare(settings.columnCount, 1)
+            verify(findChild(settings, "compactNavigation"))
+            for (const page of [Lookout.Settings.OverlayPage, Lookout.Settings.PanelsPage,
+                                Lookout.Settings.PlacementPage, Lookout.Settings.AlertsPage,
+                                Lookout.Settings.ShortcutsPage, Lookout.Settings.DockPage, Lookout.Settings.AboutPage]) {
+                settings.page = page
+                wait(0)
+                verify(settings.implicitHeight > 0, settings.navigation[page])
+            }
             settings.page = Lookout.Settings.OverlayPage
             verify(!findChild(settings, "setting_panelDesign"))
         }
@@ -181,8 +206,34 @@ Item {
             verify(field && field.spec.kind === "toggle")
             compare(field.spec.label, "Fade hovered panel")
         }
+        function test_wideAndCompactLayout() {
+            const settings = createTemporaryObject(settingsComponent, fixture, {width: 1440, height: 760})
+            const scroll = findChild(settings, "settingsScroll")
+            for (const width of [1440, 960, 600]) {
+                settings.width = width
+                settings.openPage(Lookout.Settings.DockPage)
+                const preview = findChild(settings, "dockPreview")
+                const list = findChild(settings, "dockButtonList")
+                const rightEdge = () => preview.mapToItem(settings, preview.width, 0).x
+                tryVerify(() => preview.width >= 280 && rightEdge() <= width)
+                if (width >= 960)
+                    compare(preview.y, list.y)
+                else
+                    verify(preview.y >= list.y + list.height)
+            }
+            settings.openPage(Lookout.Settings.PanelsPage)
+            const viewport = scroll.contentItem
+            tryVerify(() => viewport.contentHeight > viewport.height)
+            viewport.contentY = viewport.contentHeight - viewport.height
+            verify(viewport.contentY > 0)
+            const order = findChild(settings, "panelOrderList")
+            tryVerify(() => order.mapToItem(viewport, 0, 0).y < viewport.height)
+            settings.openPage(Lookout.Settings.OverlayPage)
+            compare(viewport.contentY, 0)
+        }
         function test_updateControls() {
             const settings = createTemporaryObject(settingsComponent, fixture, {page: Lookout.Settings.AboutPage})
+            wait(0)
             mouseClick(findChild(settings, "checkUpdates"))
             verify(api.updater.checked)
             mouseClick(findChild(settings, "installUpdate"))
@@ -219,7 +270,7 @@ Item {
             compare(notes.text, api.releaseNotes)
             const guide = findChild(settings, "lookoutGuide")
             verify(guide.visible)
-            verify(guide.text.includes("Windows 10 (1903 and up)"))
+            verify(findChild(settings, "captureHelp").text.includes("Windows 10 (1903 and up)"))
             verify(findChild(settings, "checkUpdates").visible)
             verify(!findChild(settings, "installUpdate").visible)
             api.updater.state = {status: "lookout is up to date.", canCheck: true, version: ""}

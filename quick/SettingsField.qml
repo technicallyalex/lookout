@@ -9,12 +9,13 @@ RowLayout {
     required property var state
     required property var api
     readonly property var current: spec.stateKey ? state[spec.stateKey] : values[spec.key]
+    readonly property bool metricLine: spec.kind === "metricRow" || spec.kind === "metricHeader"
     opacity: spec.dimWhenUnfocused && !spin.activeFocus ? 0.5 : 1
     Layout.minimumHeight: field.spec.kind === "preview" ? 32 : 0
     spacing: 14
 
     Glyph {
-        visible: !!field.spec.icon && field.spec.kind !== "command"
+        visible: !!field.spec.icon && field.spec.kind !== "command" && !field.metricLine
         Layout.preferredWidth: 19
         Layout.preferredHeight: 19
         sourceSize: Qt.size(64, 64)
@@ -23,7 +24,7 @@ RowLayout {
         dark: !!field.state.dark
     }
     ColumnLayout {
-        visible: field.spec.kind !== "command" && field.spec.kind !== "sizes"
+        visible: !field.metricLine && !["command","sizes","status","link","previewActions"].includes(field.spec.kind)
         Layout.fillWidth: true
         spacing: 2
         Label {
@@ -42,6 +43,110 @@ RowLayout {
             wrapMode: Text.WordWrap
         }
     }
+    Rectangle {
+        visible: field.spec.kind === "status"
+        Layout.fillWidth: true
+        implicitHeight: statusLabels.implicitHeight + 16
+        radius: 5
+        color: Qt.tint(field.palette.window, Qt.rgba(field.palette.highlight.r,field.palette.highlight.g,field.palette.highlight.b,.14))
+        border.color: field.palette.mid
+        ColumnLayout {
+            id: statusLabels
+            anchors.fill: parent
+            anchors.margins: 8
+            spacing: 3
+            Label {
+                Layout.fillWidth: true
+                text: field.spec.label || ""
+                font.bold: true
+                wrapMode: Text.WordWrap
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: text.length > 0
+                text: field.spec.note || ""
+                wrapMode: Text.WordWrap
+            }
+        }
+    }
+    Button {
+        visible: field.spec.kind === "link"
+        flat: true
+        text: field.spec.label || ""
+        onClicked: field.spec.activate()
+    }
+    RowLayout {
+        visible: field.spec.kind === "previewActions"
+        Layout.fillWidth: true
+        Button {
+            text: "Stop preview"
+            enabled: !!field.state.hasPreview
+            onClicked: field.api.setting("stopPreview")
+        }
+        Item { Layout.fillWidth: true }
+        Button {
+            text: "Dismiss live alerts"
+            enabled: !!field.state.hasAlerts
+            onClicked: field.api.setting("dismiss")
+        }
+    }
+    RowLayout {
+        visible: field.metricLine
+        Layout.fillWidth: true
+        Layout.minimumHeight: 28
+        spacing: 6
+        Glyph {
+            visible: field.spec.kind === "metricRow"
+            Layout.preferredWidth: 16
+            Layout.preferredHeight: 16
+            sourceSize: Qt.size(48, 48)
+            role: field.metricLine ? (field.spec.icon || "") : ""
+            ink: field.palette.windowText
+            dark: !!field.state.dark
+        }
+        Label {
+            Layout.fillWidth: true
+            text: field.spec.kind === "metricHeader" ? "Metric" : field.spec.label || ""
+            font.bold: field.spec.kind === "metricHeader"
+            wrapMode: Text.WordWrap
+        }
+        Item {
+            Layout.preferredWidth: 82
+            implicitHeight: Math.max(metricSwitch.implicitHeight, statsHeading.implicitHeight)
+            SettingsSwitch {
+                id: metricSwitch
+                anchors.centerIn: parent
+                objectName: field.spec.toggleKey ? "setting_" + field.spec.toggleKey : ""
+                visible: field.spec.kind === "metricRow"
+                checked: !!field.values[field.spec.toggleKey]
+                dark: !!field.state.dark
+                Accessible.name: field.spec.label + " stats and icons"
+                onToggled: field.api.setting("set", checked, field.spec.toggleKey)
+            }
+            Label {
+                id: statsHeading
+                anchors.centerIn: parent
+                visible: field.spec.kind === "metricHeader"
+                text: "Stats & icons"
+                font.bold: true
+            }
+        }
+        ComboBox {
+            objectName: field.spec.graphKey ? "setting_" + field.spec.graphKey : ""
+            visible: field.spec.kind === "metricRow" && !!field.spec.graphKey
+            Layout.preferredWidth: 82
+            model: ["Off","Mini","Full"]
+            currentIndex: Number(field.values[field.spec.graphKey] || 0)
+            Accessible.name: field.spec.label + " graph"
+            onActivated: index => field.api.setting("set", index, field.spec.graphKey)
+        }
+        Label {
+            visible: field.spec.kind === "metricHeader" || field.spec.kind === "metricRow" && !field.spec.graphKey
+            Layout.preferredWidth: 82
+            text: field.spec.kind === "metricHeader" ? "Graph" : "—"
+            font.bold: field.spec.kind === "metricHeader"
+        }
+    }
     SettingsSwitch {
         visible: field.spec.kind === "toggle"
         enabled: !field.spec.disabled
@@ -57,9 +162,10 @@ RowLayout {
         objectName: "choiceControl"
         visible: field.spec.kind === "choice"
         enabled: !field.spec.disabled
-        Layout.preferredWidth: Math.max(180, Math.min(240, implicitContentWidth + 36))
+        Layout.preferredWidth: field.width < 340 ? 130 : Math.max(150, Math.min(210, implicitContentWidth + 30))
         model: field.spec.options || []
         currentIndex: field.spec.ids ? field.spec.ids.indexOf(field.current) : Number(field.current || 0)
+        displayText: field.spec.displayText || currentText
         Accessible.name: field.spec.label || ""
         onActivated: function(index) {
             field.api.setting("set", field.spec.ids ? field.spec.ids[index] : index, field.spec.key)
@@ -84,6 +190,7 @@ RowLayout {
     }
     RowLayout {
         visible: field.spec.kind === "color"
+        enabled: !field.spec.disabled
         Layout.fillWidth: false
         Layout.preferredWidth: 128
         spacing: 6
@@ -171,6 +278,7 @@ RowLayout {
         readonly property bool stopping: !!field.spec.thumbnailPreview && !!field.state.thumbnailAlertPreview
         text: stopping ? "Stop" : "Preview"
         icon.source: visible && !stopping ? "qrc:/lookout/icons/play.svg" : ""
+        icon.color: palette.buttonText
         icon.width: 14
         icon.height: 14
         Accessible.name: field.spec.thumbnailPreview
@@ -195,14 +303,18 @@ RowLayout {
     }
     RowLayout {
         visible: field.spec.kind === "shortcut"
+        readonly property string binding: (field.state.shortcuts || [])[field.spec.index] || ""
+        readonly property bool listening: field.api.shortcutIndex === field.spec.index
         Button {
-            Layout.preferredWidth: 140
-            text: field.api.shortcutIndex === field.spec.index ? "Press shortcut…" :
-                ((field.state.shortcuts || [])[field.spec.index] || "Assign")
-            onClicked: field.api.captureShortcut(field.spec.index)
+            text: parent.listening ? "Cancel capture" : parent.binding || "Not set · Assign"
+            Accessible.name: parent.listening ? "Cancel shortcut capture" :
+                (parent.binding ? "Change " : "Assign ") + field.spec.label + " shortcut"
+            onClicked: field.api.captureShortcut(parent.listening ? -1 : field.spec.index)
         }
         Button {
+            visible: parent.binding.length > 0 && !parent.listening
             text: "Clear"
+            Accessible.name: "Clear " + field.spec.label + " shortcut"
             onClicked: field.api.clearShortcut(field.spec.index)
         }
     }

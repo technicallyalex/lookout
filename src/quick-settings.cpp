@@ -188,12 +188,17 @@ void QuickPanelBridge::publishSettings()
   {"dockOptions",dockOptions},{"dockOrder",dockOrder},{"dockButtonOrder",dockButtonOrder},{"dockLabels",dock.dockShowsLabels()},
   {"panelOptions",panelOptions},{"panelOrder",panelOrder},
   {"panelOrderCustomized",dock.settings_.contains("panelOrder")},
+  {"canUndoPanelOrder",dock.canUndoPanelOrder()},
   {"editing",dock.editMode_},{"hasAlerts",dock.alertActive_ || dock.sessionNotice_},
   {"hasPreview",dock.glowPreviewUntil_>dock.glowClock_.elapsed()},
+  {"alertPreviewTitle",dock.previewAlertTitle_},
   {"thumbnailAlertPreview",dock.thumbnailAlertPreview_.isActive()},
   {"transitionPreview",transitionPreviewActive()},
   {"dark",obs_frontend_is_theme_dark()},{"logoDark",dock.darkLogo()},
   {"palette",paletteJson(obsPalette)},{"captureStatus",dock.captureStatus_},
+  {"overlayStatus",dock.panelMode()==2 ? "Panels and alerts are off" : overlayBlocked() ? "Panels paused" :
+    dock.quickVisible_ ? "Panels enabled" : dock.panelMode()==0 ? "Waiting for an alert" : "No panels visible"},
+  {"shortcutError",shortcutError_},
   {"version",QStringLiteral(LOOKOUT_VERSION)},{"build",QStringLiteral(LOOKOUT_BUILD)},
   {"canRestartObs",dock.ready_ && !dock.transitioningOutputs_ &&
    !dock.recordingActive_ && !dock.streamingActive_ && !dock.replayActive_ && !dock.cameraActive_},
@@ -259,7 +264,12 @@ void QuickPanelBridge::settingsCommand(const QJsonObject &message)
   if(wasPreviewing)dock.refreshPanel();
   return;
  }
- if(action=="capture"){capturingShortcut_=value.toBool();return;}
+ if(action=="capture"){
+  capturingShortcut_=value.toBool();
+  if(capturingShortcut_)shortcutError_.clear();
+  publishSettings();
+  return;
+ }
  if(!dock.ready_)return;
  if(action=="shortcut"){
   const int index=message["index"].toInt(-1);
@@ -272,8 +282,27 @@ void QuickPanelBridge::settingsCommand(const QJsonObject &message)
    if(mask & 2)modifiers|=INTERACT_CONTROL_KEY;
    if(mask & 4)modifiers|=INTERACT_ALT_KEY;
    if(mask & 8)modifiers|=INTERACT_COMMAND_KEY;
-   if(native==0 || keyCode!=OBS_KEY_NONE)
-    dock.setHotkeyBinding(index,{modifiers,native?keyCode:OBS_KEY_NONE});
+   shortcutError_.clear();
+   if(native==0) dock.setHotkeyBinding(index,{0,OBS_KEY_NONE});
+   else if(keyCode!=OBS_KEY_NONE){
+    struct ShortcutCheck {
+     obs_hotkey_id target;
+     obs_key_combination_t requested;
+     bool found=false;
+    } check{dock.keys_[index],{modifiers,keyCode}};
+    obs_enum_hotkey_bindings([](void *data,size_t,obs_hotkey_binding_t *binding){
+     auto &check=*static_cast<ShortcutCheck*>(data);
+     const auto combination=obs_hotkey_binding_get_key_combination(binding);
+     if(obs_hotkey_binding_get_hotkey_id(binding)!=check.target &&
+        combination.key==check.requested.key && combination.modifiers==check.requested.modifiers){
+      check.found=true;
+      return false;
+     }
+     return true;
+    },&check);
+    if(check.found)shortcutError_="That shortcut is already assigned in OBS. Choose another combination.";
+    else dock.setHotkeyBinding(index,check.requested);
+   }
   }
   publishSettings();
   return;
@@ -302,7 +331,13 @@ void QuickPanelBridge::settingsCommand(const QJsonObject &message)
  else if(action=="savePreset" || action=="loadPreset" || action=="removePreset"){
   const QString name=value.toString().trimmed().left(64);
   if(name.isEmpty())return;
-  if(action=="savePreset")dock.savePreset(name);
+  if(action=="savePreset"){
+   const auto presets=settings.value("positionPresets").toList();
+   if(std::any_of(presets.cbegin(),presets.cend(),[&](const QVariant &preset){
+    return preset.toMap().value("name").toString()==name;
+   }))return;
+   dock.savePreset(name);
+  }
   else if(action=="loadPreset")dock.loadPreset(name);
   else dock.removePreset(name);
  }

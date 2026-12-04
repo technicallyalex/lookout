@@ -1350,8 +1350,26 @@ QStringList LookoutDock::panelOrder() const {
 bool LookoutDock::separateGraphCards() const {
  return independentLayout_ || settings_.contains("panelOrder");
 }
+QVariantMap LookoutDock::panelOrderState() const {
+ QVariantMap state;
+ for(const auto *key:{"panelOrder","thumbnailPosition"})
+  if(settings_.contains(key))state.insert(key,settings_.value(key));
+ return state;
+}
+bool LookoutDock::canUndoPanelOrder() const {
+ return panelOrderBefore_!=panelOrderAfter_ && panelOrderState()==panelOrderAfter_;
+}
 void LookoutDock::editPanelOrder(const QString &id,const QString &operation,int target){
- if(operation=="reset"){
+ const auto before=panelOrderState();
+ if(operation=="undo"){
+  if(!canUndoPanelOrder())return;
+  for(const auto *key:{"panelOrder","thumbnailPosition"}){
+   if(panelOrderBefore_.contains(key))settings_.setValue(key,panelOrderBefore_.value(key));
+   else settings_.remove(key);
+  }
+  panelOrderBefore_.clear();
+  panelOrderAfter_.clear();
+ }else if(operation=="reset"){
   settings_.remove("panelOrder");
   if(settings_.value("thumbnailPosition",0).toInt()==4)settings_.setValue("thumbnailPosition",0);
  }
@@ -1367,7 +1385,11 @@ void LookoutDock::editPanelOrder(const QString &id,const QString &operation,int 
   settings_.setValue("panelOrder",order);
   if(id=="thumbnail" || settings_.value("thumbnailPosition",0).toInt()<2)settings_.setValue("thumbnailPosition",4);
  }
- if(independentLayout_)settings_.remove("cardPositions");
+ if(panelOrderState()==before)return;
+ if(operation!="undo"){
+  panelOrderBefore_=before;
+  panelOrderAfter_=panelOrderState();
+ }
  settings_.sync();refreshPanel();
 }
 void LookoutDock::placeOrdered(){

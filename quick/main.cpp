@@ -168,7 +168,7 @@ public:
   const QRect bounds=display->availableGeometry().adjusted(16,32,-16,-16);
   if(bounds.isEmpty())return;
   const QSize minimum=QSize(560,0).boundedTo(bounds.size());
-  const QSize size=QSize(center?qCeil(root->implicitWidth()):settingsView->width(),qCeil(root->implicitHeight()))
+  const QSize size=QSize(center?qCeil(root->implicitWidth()):settingsView->width(),center?840:settingsView->height())
    .expandedTo(minimum).boundedTo(bounds.size());
   if(size.isEmpty())return;
   settingsView->setMinimumSize(minimum);
@@ -208,8 +208,6 @@ public:
     setting("close");
     return;
    }
-   auto *root=settingsView->rootObject();
-   connect(root,&QQuickItem::implicitHeightChanged,this,[this]{settingsFit.start();});
    connect(settingsView.get(),&QWindow::screenChanged,this,[this]{
     settingsFit.start();
     QTimer::singleShot(0,this,&Controller::updateSettingsIcon);
