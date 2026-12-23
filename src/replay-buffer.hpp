@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include "chart-style.hpp"
 #include <QWidget>
 #include <QIcon>
 #include <deque>
@@ -22,7 +23,7 @@ class ReplayCard final:public QWidget {
 public:
  explicit ReplayCard(QWidget *parent=nullptr);
  void setSample(bool active,LookoutTelemetry::ReplayFill fill,qint64 timeMs);
- void setPresentation(int design,bool compact,int seconds,QIcon icon,double scale);
+ void setPresentation(ChartStyle style,bool compact,int seconds,QIcon icon,double scale);
  void clearHistory();
  void setGraphsEnabled(bool enabled){if(graphs_!=enabled){graphs_=enabled;updateGeometry();update();}}
  size_t sampleCount() const {return history_.size();}
@@ -32,6 +33,6 @@ public:
 protected:void paintEvent(QPaintEvent*) override;
 private:
  struct Point {qint64 time;double value;};std::deque<Point> history_;
- LookoutTelemetry::ReplayFill fill_;bool active_=false,compact_=false;int design_=0,seconds_=60;double scale_=1;QIcon icon_;qint64 now_=0;
+ LookoutTelemetry::ReplayFill fill_;bool active_=false,compact_=false;ChartStyle style_=ChartStyle::Area;int seconds_=60;double scale_=1;QIcon icon_;qint64 now_=0;
  bool graphs_=true;
 };

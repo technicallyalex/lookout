@@ -15,6 +15,7 @@
 #include <QGridLayout>
 #include <QElapsedTimer>
 #include <QColor>
+#include <QJsonArray>
 #include "history-graphs.hpp"
 #include "output-bitrate.hpp"
 #include "bitrate-card.hpp"
@@ -23,6 +24,8 @@
 #include <QVariantAnimation>
 class QuickPanelBridge;
 class QPushButton;
+class QSystemTrayIcon;
+class AudioLevels;
 struct os_cpu_usage_info;
 
 class LookoutDock final : public QWidget {
@@ -30,6 +33,7 @@ public:
  explicit LookoutDock(const QString &settings);
  ~LookoutDock() override;
  void openSettings();
+ void startAfterLoading(){if(!ready_)event(OBS_FRONTEND_EVENT_FINISHED_LOADING,this);}
  void enableQuickRenderer(const QString &executable);
  QSize sizeHint() const override;
 protected:
@@ -38,27 +42,31 @@ private:
  friend struct LookoutTestAccess;
  friend class QuickPanelBridge;
  QuickPanelBridge *quick_=nullptr;
+ QString pendingQuickExecutable_;
  bool quickVisible_=false;
  enum DockAction { DockShowPanels, DockHidePanels, DockDisablePanels, DockThumbnail, DockMetrics,
                    DockCapture, DockCorners, DockPresets, DockDismissAlerts, DockResetPosition,
-                   DockSettings, DockPanels, DockTextStats, DockHover };
+                   DockSettings, DockPanels, DockTextStats, DockHover, DockTogglePanels,
+                   DockCycleDetail, DockCycleGraphs, DockCycleIcons, DockVolume, DockEditPlacement };
  struct DockButton { const char *id,*label,*icon; DockAction action; bool defaultVisible; };
  static constexpr DockButton dockButtonOptions_[] = {
-  {"showPanels","Show panels","show",DockShowPanels,true},
-  {"hidePanels","Hide panels","hide",DockHidePanels,true},
-  {"cycleDefaultPositions","Cycle anchor corners","layout",DockCorners,true},
-  {"cyclePositionPresets","Cycle saved positions","replay",DockPresets,true},
-  {"panelControls","Panels","stats",DockPanels,true},
+  {"togglePanels","Toggle panels","show",DockTogglePanels,true},
+  {"showPanels","Show panels","show",DockShowPanels,false},
+  {"hidePanels","Hide panels","hide",DockHidePanels,false},
+  {"cycleDefaultPositions","Cycle anchor corners","layout",DockCorners,false},
+  {"cyclePositionPresets","Cycle saved positions","replay",DockPresets,false},
+  {"panelControls","Panels","stats",DockPanels,false},
   {"lookoutSettings","Settings","settings",DockSettings,true},
   {"toggleThumbnail","Show thumbnail","thumbnail",DockThumbnail,false},
   {"toggleTextStats","Show text stats","graphs",DockTextStats,false},
   {"toggleCaptureVisibility","Include in recordings and streams","capture",DockCapture,false},
-  {"toggleHover","Fade hovered panel","hide",DockHover,false},
+  {"toggleHover","Hide on hover","hide",DockHover,false},
   {"dismissAlerts","Dismiss alerts","dismiss-alerts",DockDismissAlerts,false},
   {"resetPanelPosition","Reset panel position","reset-position",DockResetPosition,false},
   {"disablePanels","Disable panels and alerts","power",DockDisablePanels,false}
  };
  QMap<QString,QPushButton*> dockButtons_;
+ QLabel *dockStatus_=nullptr;
  QStringList dockOrder_, dockButtonOrder_;
  static QStringList defaultDockOrder();
  QStringList completeDockOrder(const QStringList &order) const;
@@ -68,6 +76,8 @@ private:
  void setDockLabels(bool show);
  int preferredDockButtonWidth() const;
  void layoutDockActions();
+ void prepareDockChrome();
+ void setDockStatus(const QString &status,const QString &reason);
  static void event(obs_frontend_event, void *);
  static void hotkey(void *, obs_hotkey_id, obs_hotkey_t *, bool);
  void tick();
@@ -90,6 +100,12 @@ private:
  void sampleNetwork(int total, int dropped, bool reconnecting, bool sameOutput, bool active);
  void dismissAlert();
  void updateStats();
+ enum class PanelPresentation { Full, Minimal, Icons };
+ PanelPresentation panelPresentation() const;
+ QString diskSpaceText() const;
+ QJsonArray compactReadings() const;
+ QLabel *compactStats_;
+ qint64 recordingSeconds_=-1;
  void updateStatusIcons();
  bool metricEnabled(const QString &id) const;
  bool graphsEnabled() const;
@@ -97,7 +113,6 @@ private:
  QVariantAnimation *iconPop_;
  QString iconFingerprint_;
  void applyPanelAppearance();
- WId backdropHandle_=0;
  void configureGraphs();
  HistoryGraphs *graphs_;
  BitrateCard *bitrates_;
@@ -114,6 +129,7 @@ private:
  bool thumbnailEnabled() const;
  bool thumbnailDisplayed() const;
  void layoutThumbnail(int cardWidth,int videoWidth);
+ int groupedThumbnailWidth(QSize screen) const;
  HistoryGraphs *graphViews_[HistoryGraphs::Count]{};
  bool independentLayout_=false;
  QString dragCard_;
@@ -152,31 +168,27 @@ private:
  void applyScalePreset(int preset);
  void applyCustomSize();
  void rememberCustomSize();
- QVector<QRectF> glowTargets() const;
+ QString hoverHideMode() const;
+ bool setHoverHideMode(const QString &mode);
  QMap<QString,QRectF> visibleCardRects() const;
  void presentPanel();
  void hidePanel();
  QElapsedTimer historyClock_;
  bool encoderSampleValid_=false,networkSampleValid_=false;
- void updateGlow();
- int glowPadding() const;
- int overlayPadding() const;
- double glowPeriod(double risk) const;
- void previewGlow(double risk);
+ void expireAlertPreview();
+ void previewAlertColor(double risk);
  void previewAlert(int type);
  void previewThumbnailAlert();
  QString previewAlertTitle_,previewAlertBody_;
- void applyMetricColors(double pulse = -1);
- int glowPreviewMetric_=-1;
- double glowPreviewRisk_=0;
+ void applyMetricColors();
+ int alertPreviewMetric_=-1;
+ double alertPreviewRisk_=0;
  double metricRisk(int index) const;
- double glowRisk() const;
  QColor warningColor(double risk) const;
- QWidget *glow_;
- QTimer glowTimer_;
- QElapsedTimer glowClock_;
- qint64 glowPreviewUntil_=0, glowLastFrame_=0;
- double glowPhase_=0, encoderPercent_=0, networkPercent_=0;
+ QTimer alertPreviewTimer_;
+ QElapsedTimer alertPreviewClock_;
+ qint64 alertPreviewUntil_=0;
+ double encoderPercent_=0, networkPercent_=0;
  void layoutStats(int width);
  void setEditMode(bool enabled);
  void saveTransform();
@@ -186,10 +198,14 @@ private:
  bool loadPreset(const QString &name);
  void removePreset(const QString &name);
  bool eventFilter(QObject *,QEvent *) override;
- QWidget *stats_;
- QGridLayout *statsLayout_;
+ QWidget *stats_, *performance_;
+ QGridLayout *statsLayout_, *performanceLayout_;
  enum Stat { RecordingStat, StorageStat, StreamingStat, EncoderStat, CameraStat, NetworkStat,
              CpuStat, MemoryStat, DiskTimeStat, BitrateStat, ReplayStat, StatCount };
+ static constexpr Stat statOrder_[StatCount]={RecordingStat,StreamingStat,StorageStat,DiskTimeStat,
+  CameraStat,ReplayStat,BitrateStat,CpuStat,MemoryStat,EncoderStat,NetworkStat};
+ static bool isPerformanceStat(int stat);
+ unsigned laidOutStats_=~0u;
  struct StatDefinition { const char *id; LookoutStats::Label label; const char *icon; };
  static constexpr StatDefinition statDefinitions_[StatCount] = {
   {"recording",LookoutStats::recording,"recording"}, {"storage",LookoutStats::storage,"storage"},
@@ -224,17 +240,22 @@ private:
  void resetAlertRule(const QString &key);
  QColor alertColor(const QString &title,bool critical) const;
  QString encoderText_, networkText_, captureStatus_;
+ QString panelWarningReason_;
+ QSystemTrayIcon *panelWarning_=nullptr;
  void setCaptureStatus(const QString &text);
+ void setPanelWarning(const QString &reason);
  void setHotkeyBinding(int index,obs_key_combination_t combination);
  void refreshHotkeyEditors();
  QString hotkeyFingerprint_;
  QPointer<QDialog> dialog_;
  QWidget *preview_, *previewCard_;
  QWidget *information_;
+ AudioLevels *audioLevels_;
  QBoxLayout *panelLayout_;
  bool recordingActive_=false, streamingActive_=false, cameraActive_=false;
  unsigned transitioningOutputs_=0;
- static constexpr int HotkeyCount=8;
+ static constexpr int HotkeyCount=19;
+ static QStringList shortcutLabels();
  obs_hotkey_id keys_[HotkeyCount];
  struct Key { LookoutDock *self; int action; } keyData_[HotkeyCount];
  QThreadPool pool_;

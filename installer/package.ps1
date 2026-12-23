@@ -3,9 +3,10 @@ param(
     [Parameter(Mandatory)] [string] $QtSdk,
     [Parameter(Mandatory)] [string] $CrtDir,
     [Parameter(Mandatory)] [string] $QtLicenseDir,
-    [string] $Version = '1.0.0-rc.9'
+    [string] $Version = '1.0.0-rc.10'
 )
 $ErrorActionPreference = 'Stop'
+if ($Version -notmatch '^[0-9A-Za-z.+-]+$') { throw 'Invalid package version.' }
 $project = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $dist = Join-Path $project 'dist'
 $stage = Join-Path $project 'stage'
@@ -15,6 +16,8 @@ $encoding = [Text.UTF8Encoding]::new($false)
 $QtSdk = (Resolve-Path -LiteralPath $QtSdk).Path
 function Remove-PackageDirectory([string] $Directory, [string] $Parent, [string] $Name) {
     if (!(Test-Path -LiteralPath $Directory)) { return }
+    $item = Get-Item -LiteralPath $Directory -Force
+    if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected package cleanup target.' }
     $resolved = (Resolve-Path -LiteralPath $Directory).Path
     if ((Split-Path $resolved -Parent) -ne $Parent -or (Split-Path $resolved -Leaf) -ne $Name) { throw 'Unexpected package cleanup target.' }
     Remove-Item -LiteralPath $resolved -Recurse -Force
@@ -44,7 +47,7 @@ New-Item -ItemType Directory -Path (Join-Path $ui 'licenses') | Out-Null
 foreach ($name in 'LGPL-3.0-only.txt','GPL-3.0-only.txt','GPL-2.0-only.txt') { Copy-Item -LiteralPath (Join-Path $QtLicenseDir $name) -Destination (Join-Path $ui 'licenses') }
 $manifest = [ordered]@{
     version = $Version
-    build = '2026-12-04-rc9'
+    build = '2026-12-23-rc10'
     builtUtc = [DateTime]::UtcNow.ToString('o')
     dllSha256 = (Get-FileHash -LiteralPath (Join-Path $payload 'lookout.dll')).Hash
     rendererSha256 = (Get-FileHash -LiteralPath (Join-Path $ui 'lookout-ui.exe')).Hash
@@ -59,11 +62,12 @@ $files = @(Get-ChildItem -LiteralPath $payload -File -Recurse | Sort-Object Full
 $zip = Join-Path $dist "lookout-$Version-windows-x64.zip"
 Compress-Archive -LiteralPath $payload -DestinationPath $zip -Force
 $setupBuild = Join-Path $project 'build-installer'
-& $CMakeExe -S $PSScriptRoot -B $setupBuild -A x64 "-DLOOKOUT_PAYLOAD=$zip"
+& $CMakeExe -S $PSScriptRoot -B $setupBuild -A x64 "-DLOOKOUT_PAYLOAD=$zip" "-DLOOKOUT_SETUP_VERSION=$Version"
 Check-Native 'Installer configuration'
 & $CMakeExe --build $setupBuild --config Release
 Check-Native 'Installer build'
 Copy-Item -LiteralPath (Join-Path $setupBuild 'Release\Install-Lookout.exe') -Destination (Join-Path $dist "install-lookout-$Version.exe") -Force
 Remove-PackageDirectory (Join-Path $dist 'lookout') $dist 'lookout'
 Copy-Item -LiteralPath $payload -Destination (Join-Path $dist 'lookout') -Recurse
+Remove-PackageDirectory $stage $project 'stage'
 Write-Output "Built lookout $Version installer and portable package."

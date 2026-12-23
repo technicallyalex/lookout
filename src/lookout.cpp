@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "lookout.hpp"
+#include "audio-levels.hpp"
 #include "settings-migration.hpp"
 #include "panel-visuals.hpp"
 #include "card-layout.hpp"
@@ -9,7 +10,6 @@
 #include <QApplication>
 #include <QFontInfo>
 #include <QDialog>
-#include <QDockWidget>
 #include <QVBoxLayout>
 #include <QFormLayout>
 #include <QPushButton>
@@ -31,6 +31,7 @@
 #include <QCloseEvent>
 #include <QScrollArea>
 #include <QStyle>
+#include <QSystemTrayIcon>
 #include <QFile>
 #include <QHBoxLayout>
 #include <QTabWidget>
@@ -41,7 +42,7 @@
 #include <QColorDialog>
 #include <QPainter>
 #include <QFontMetricsF>
-#include <QRandomGenerator>
+
 #include <QRegularExpression>
 #include <QGroupBox>
 #include <QDoubleSpinBox>
@@ -69,9 +70,60 @@ constexpr double EncodingWarningPercent = 2.0;
 constexpr double NetworkWarningPercent = 2.0;
 constexpr double BytesPerGiB = 1073741824.0;
 constexpr int DockButtonSize=28, DockSpacing=4, DockMargin=4;
+constexpr int DockStatusHeight=22;
 constexpr int DockLabelPadding=40, DockLabelsMinimumWidth=100;
-const char *names[] = {"Lookout.ShowPanel","Lookout.HidePanel","Lookout.DisablePanel","Lookout.Preview","Lookout.ToggleStats","Lookout.ToggleCapture","Lookout.CycleDefaults","Lookout.CyclePresets"};
-const char *descriptions[] = {"lookout: Show Panel (persistent)","lookout: Hide Panel (alerts override)","lookout: Disable Panel (also disables alerts)","lookout: Toggle Thumbnail","lookout: Toggle Stats","lookout: Toggle Show in Recordings/Stream","lookout: Cycle Position (Defaults)","lookout: Cycle Position (Presets)"};
+class CompactStatsLabel final : public QLabel {
+ QList<int> widths_;
+ int rowHeight_=18;
+public:
+ using QLabel::QLabel;
+ void setReadings(const QJsonArray &readings,bool icons,QFont textFont,double pixels){
+  textFont.setPixelSize(std::max(1,int(std::ceil(pixels))));
+  const QFontMetricsF labels(textFont);
+  textFont.setWeight(QFont::DemiBold);
+  const QFontMetricsF values(textFont);
+  const double iconSize=std::max(12.0,pixels*1.4);
+  rowHeight_=int(std::ceil(std::max(iconSize,pixels+4)));
+  QList<int> nextWidths;
+  for(const auto &item:readings){
+   const auto row=item.toObject();
+   const auto kind=row["kind"].toString();
+   double width=nextWidths.isEmpty()?0:6;
+   if(icons){
+    width+=iconSize;
+    if(kind=="storage")width+=5+iconSize*1.65;
+    if(kind=="audio")width+=13+5*std::max(2.0,iconSize*.14);
+   }else{
+    width+=labels.horizontalAdvance(row["label"].toString())+5;
+    width+=values.horizontalAdvance(kind=="audio"?QStringLiteral("−60 dB"):row["value"].toString());
+    if(kind=="recording")width+=12;
+   }
+   nextWidths.append(int(std::ceil(width))+2);
+  }
+  widths_=nextWidths;
+  setMaximumWidth(icons?sizeHint().width():QWIDGETSIZE_MAX);
+  updateGeometry();
+ }
+ QSize sizeHint() const override {
+  int width=16;
+  for(int item:widths_)width+=item+8;
+  return QSize(std::max(24,width-8),rowHeight_+14);
+ }
+ int heightForWidth(int width) const override {
+  const int available=std::max(1,width-16);
+  int rows=1,occupied=0;
+  for(int item:widths_){
+   if(occupied && occupied+8+item>available){++rows;occupied=0;}
+   occupied+=occupied?8+item:item;
+  }
+  return 14+rows*rowHeight_+(rows-1)*8;
+ }
+};
+const char *names[] = {"Lookout.ShowPanel","Lookout.HidePanel","Lookout.DisablePanel","Lookout.Preview",
+ "Lookout.ToggleStats","Lookout.ToggleCapture","Lookout.CycleDefaults","Lookout.CyclePresets",
+ "Lookout.TogglePanels","Lookout.CycleDetail","Lookout.ToggleTextStats","Lookout.CycleGraphs",
+ "Lookout.CycleIcons","Lookout.ToggleVolume","Lookout.ToggleHover","Lookout.DismissAlerts",
+ "Lookout.ResetPosition","Lookout.EditPlacement","Lookout.Settings"};
 QIcon uiIcon(const QString &role,std::optional<bool> darkMode={}){
  const QMap<QString,QString> names={{"status","show"},{"dismiss","hide"},{"record","recording"},{"stream","streaming"},{"camera","virtual-camera"}};const QString name=names.value(role,role);const bool dark=darkMode.value_or(obs_frontend_is_theme_dark());const QString path=":/lookout/icons/"+QString(dark?"dark/":"light/")+name+".svg";
  if(QFile::exists(path))return QIcon(path);return QApplication::style()->standardIcon(role=="dismiss"?QStyle::SP_DialogCloseButton:QStyle::SP_FileDialogDetailedView);
@@ -117,71 +169,11 @@ public:
   setReadOnly(true);setProperty("lookoutHotkeyEditor",true);setPlaceholderText("Click, then press shortcut");setAttribute(Qt::WA_InputMethodEnabled,false);
  }
 };
-#ifdef _WIN32
-bool setNativeBlur(HWND hwnd,bool enabled){
- struct AccentPolicy{int state,flags;DWORD tint;int animation;};struct CompositionData{int attribute;void *data;SIZE_T size;};
- using SetComposition=BOOL(WINAPI*)(HWND,CompositionData*);
- static const auto setComposition=reinterpret_cast<SetComposition>(GetProcAddress(GetModuleHandleW(L"user32.dll"),"SetWindowCompositionAttribute"));
- AccentPolicy accent{enabled?3:0,0,0,0};CompositionData data{19,&accent,sizeof(accent)};return setComposition && setComposition(hwnd,&data);
-}
-LRESULT CALLBACK backdropProc(HWND window,UINT message,WPARAM wparam,LPARAM lparam){
- if(message==WM_NCCALCSIZE && wparam)return 0;
- if(message==WM_NCHITTEST)return HTTRANSPARENT;
- if(message==WM_MOUSEACTIVATE)return MA_NOACTIVATE;
- if(message==WM_PAINT){PAINTSTRUCT paint;BeginPaint(window,&paint);EndPaint(window,&paint);return 0;}
- return DefWindowProcW(window,message,wparam,lparam);
-}
-#endif
 // One capture-excluded window, with independent rounded cards and transparent gaps.
 class NotificationPanel final : public QWidget {
  QRegion lastCards_;
- bool lastBlur_=false,lastPublic_=false;
-#ifdef _WIN32
- QVector<HWND> backdrops_;
- QVector<QRect> backdropClips_;
- QVector<QSize> backdropSizes_;
-#endif
- void syncBackdrops(){
-#ifdef _WIN32
-  if(property("quickModel").toBool())return;
-  const bool enabled=property("clipBlur").toBool();const auto regions=cards();
-  if(!enabled){for(auto hwnd:backdrops_)DestroyWindow(hwnd);backdrops_.clear();backdropClips_.clear();backdropSizes_.clear();return;}
-  WNDCLASSW cls{};const HINSTANCE instance=GetModuleHandleW(nullptr);bool available=GetClassInfoW(instance,L"LookoutCardBackdrop",&cls)!=0;if(!available){cls.lpfnWndProc=backdropProc;cls.hInstance=instance;cls.lpszClassName=L"LookoutCardBackdrop";available=RegisterClassW(&cls)!=0;}
-  while(backdrops_.size()>regions.size()){DestroyWindow(backdrops_.takeLast());backdropClips_.removeLast();backdropSizes_.removeLast();}
-  while(available && backdrops_.size()<regions.size()){
-   HWND hwnd=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_TRANSPARENT|WS_EX_TOPMOST,L"LookoutCardBackdrop",L"",WS_POPUP|WS_THICKFRAME|WS_CAPTION,0,0,1,1,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
-   if(!hwnd){available=false;break;}
-   const int corner=2;DwmSetWindowAttribute(hwnd,33,&corner,sizeof(corner));const DWORD noBorder=0xfffffffe;DwmSetWindowAttribute(hwnd,34,&noBorder,sizeof(noBorder));
-   if(!setNativeBlur(hwnd,true)){DestroyWindow(hwnd);available=false;break;}backdrops_<<hwnd;backdropClips_<<QRect();backdropSizes_<<QSize();
-  }
-  const double scale=devicePixelRatioF();const HWND panel=reinterpret_cast<HWND>(winId());RECT panelRect{};GetWindowRect(panel,&panelRect);
-  for(int i=0;i<backdrops_.size();++i){HWND hwnd=backdrops_[i];
-   const DWORD affinity=property("publicCards").toBool()?WDA_NONE:WDA_EXCLUDEFROMCAPTURE;DWORD previous=0;
-   if(!GetWindowDisplayAffinity(hwnd,&previous) || previous!=affinity){if(!SetWindowDisplayAffinity(hwnd,affinity)){ShowWindow(hwnd,SW_HIDE);available=false;continue;}}
-   const auto card=regions[i];const RECT target{panelRect.left+LONG(std::round(card.left()*scale)),panelRect.top+LONG(std::round(card.top()*scale)),panelRect.left+LONG(std::round(card.right()*scale)),panelRect.top+LONG(std::round(card.bottom()*scale))};
-   const QRect full(0,0,target.right-target.left,target.bottom-target.top);const QRect viewport(panelRect.left,panelRect.top,qRound(width()*scale),qRound(height()*scale));const QRect positioned(target.left,target.top,full.width(),full.height());const QRect visible=positioned.intersected(viewport);if(visible.isEmpty()){ShowWindow(hwnd,SW_HIDE);continue;}
-   const QRect clip=visible==positioned?QRect():visible.translated(-positioned.topLeft());if(backdropClips_[i]!=clip || backdropSizes_[i]!=full.size()){
-    if(clip.isNull())SetWindowRgn(hwnd,nullptr,FALSE);else{const int diameter=std::max(1,qRound(LookoutVisuals::PanelRadius*2*scale));HRGN rounded=CreateRoundRectRgn(0,0,full.width()+1,full.height()+1,diameter,diameter),limit=CreateRectRgn(clip.left(),clip.top(),clip.right()+1,clip.bottom()+1);CombineRgn(rounded,rounded,limit,RGN_AND);DeleteObject(limit);if(!SetWindowRgn(hwnd,rounded,FALSE))DeleteObject(rounded);}backdropClips_[i]=clip;backdropSizes_[i]=full.size();
-   }
-   RECT current{};GetWindowRect(hwnd,&current);const bool changed=current.left!=target.left || current.top!=target.top || current.right!=target.right || current.bottom!=target.bottom;
-   const int corner=2;DwmSetWindowAttribute(hwnd,33,&corner,sizeof(corner));const DWORD noBorder=0xfffffffe;DwmSetWindowAttribute(hwnd,34,&noBorder,sizeof(noBorder));
-   if(isVisible()){SetWindowPos(hwnd,panel,target.left,target.top,target.right-target.left,target.bottom-target.top,SWP_NOACTIVATE|SWP_SHOWWINDOW|(changed?0:SWP_NOMOVE|SWP_NOSIZE));}else ShowWindow(hwnd,SW_HIDE);
-  }
-  setProperty("blurAvailable",available);
-#endif
- }
- void showEvent(QShowEvent *e) override {QWidget::showEvent(e);syncBackdrops();}
- void hideEvent(QHideEvent *e) override {QWidget::hideEvent(e);
-#ifdef _WIN32
-  for(auto hwnd:backdrops_)ShowWindow(hwnd,SW_HIDE);
-#endif
- }
- void moveEvent(QMoveEvent *e) override {QWidget::moveEvent(e);syncBackdrops();}
  void paintEvent(QPaintEvent *) override {
   QPainter painter(this);painter.setRenderHint(QPainter::Antialiasing);painter.setCompositionMode(QPainter::CompositionMode_Source);painter.fillRect(rect(),Qt::transparent);
-  if(property("glowActive").toBool()){
-   QPainterPath outside,interiors;outside.addRect(rect());for(const auto &card:cards())interiors.addRoundedRect(card,LookoutVisuals::PanelRadius,LookoutVisuals::PanelRadius);painter.save();painter.setClipPath(outside.subtracted(interiors));painter.setCompositionMode(QPainter::CompositionMode_SourceOver);for(const auto &entry:property("glowRegions").toList())LookoutVisuals::paintGlow(painter,entry.toRectF(),property("glowColor").value<QColor>(),property("glowStrength").toDouble(),property("glowIntensity").toDouble(),property("glowSpread").toDouble());painter.restore();
-  }
   const int design=property("panelDesign").toInt();const double opacity=property("backgroundOpacity").isValid()?property("backgroundOpacity").toDouble():1;
   for(const auto &card:cards()){LookoutVisuals::paintCardSurface(painter,card,palette(),design,opacity);if(property("editTransforms").toBool()){painter.setPen(QPen(palette().color(QPalette::Mid),1));for(int n=0;n<2;++n){const int d=5+n*4;painter.drawLine(card.bottomRight()-QPointF(d,3),card.bottomRight()-QPointF(3,d));}}}
  }
@@ -190,29 +182,18 @@ public:
  int radius() const {return LookoutVisuals::PanelRadius;}
  QVector<QRectF> cards() const {
   QVector<QRectF> result;
-  for(const auto &name:{"panelStats","panelText","panelThumbnail","panelBitrates","panelReplay","panelActiveIcons"})if(auto *item=findChild<QWidget*>(name);item && item->isVisibleTo(this))result<<QRectF(item->mapTo(this,QPoint()),item->size());
+  for(const auto &name:{"panelStats","panelPerformance","panelCompactStats","panelText","panelThumbnail","panelBitrates","panelReplay","panelActiveIcons","panelAudioLevels"})if(auto *item=findChild<QWidget*>(name);item && item->isVisibleTo(this))result<<QRectF(item->mapTo(this,QPoint()),item->size());
   for(auto *item:findChildren<QWidget*>(QRegularExpression("^historyGraph(s|[0-9]+)$")))if(auto *graphs=static_cast<HistoryGraphs*>(item);graphs->isVisibleTo(this)){const QPoint origin=graphs->mapTo(this,QPoint());for(auto card:graphs->cardRects())result<<card.translated(origin);}
   return result;
  }
  void updateCards(){
-  QRegion region;for(const auto &card:cards())region+=card.toAlignedRect();if(auto *halo=findChild<QWidget*>("panelGlow");halo && !halo->isHidden())region+=halo->geometry();const bool changed=region!=lastCards_,blur=property("clipBlur").toBool(),publicCards=property("publicCards").toBool();if(mask()!=region)setMask(region);if(changed || lastBlur_!=blur || lastPublic_!=publicCards)syncBackdrops();if(changed)update(region+lastCards_);lastCards_=region;lastBlur_=blur;lastPublic_=publicCards;
- }
- ~NotificationPanel() override {
-#ifdef _WIN32
-  for(auto hwnd:backdrops_)DestroyWindow(hwnd);UnregisterClassW(L"LookoutCardBackdrop",GetModuleHandleW(nullptr));
-#endif
+  QRegion region;
+  for(const auto &card:cards())region+=card.toAlignedRect();
+  if(mask()!=region)setMask(region);
+  if(region!=lastCards_)update(region+lastCards_);
+  lastCards_=region;
  }
  NotificationPanel(QWidget *parent,Qt::WindowFlags flags):QWidget(parent,flags){setAttribute(Qt::WA_TranslucentBackground);setAttribute(Qt::WA_NoSystemBackground);}
-};
-// Alien child layer: glow shares the protected panel HWND and capture policy.
-class GlowOutline final : public QWidget {
- void paintEvent(QPaintEvent *) override {} // Root paints the effect in its own backing store.
- void hideEvent(QHideEvent *event) override {QWidget::hideEvent(event);parentWidget()->setProperty("glowActive",false);parentWidget()->update();}
-public:
- explicit GlowOutline(QWidget *owner):QWidget(owner){setObjectName("panelGlow");setAutoFillBackground(false);setAttribute(Qt::WA_TransparentForMouseEvents);setAttribute(Qt::WA_NoSystemBackground);hide();}
- void frame(const QColor &color,double strength,double intensity,int spread,const QVector<QRectF> &targets){
-  auto *root=parentWidget();root->setProperty("glowColor",color);root->setProperty("glowStrength",strength);root->setProperty("glowIntensity",intensity);root->setProperty("glowSpread",spread);QVariantList regions;for(const auto &target:targets)regions<<target.translated(pos()+QPoint(spread+2,spread+2));root->setProperty("glowRegions",regions);root->update(geometry());
- }
 };
 // Native GPU surface: no frame download or CPU thumbnail conversion.
 class Preview final : public QWidget {
@@ -250,18 +231,13 @@ public:
 }
 LookoutDock::LookoutDock(const QString &file): settings_(file,QSettings::IniFormat) {
  setObjectName("lookout"); setMinimumSize(36,36);
- if(settings_.contains("backgroundBlur")){
-  const int amount=settings_.value("backgroundBlur").toBool()?settings_.value("blurAmount",100).toInt():0;
-  settings_.setValue("blurAmount",std::clamp(amount,0,100));
-  settings_.remove("backgroundBlur");
- }
  if(!settings_.contains("panelScale")){if(settings_.contains("panelWidth")){settings_.setValue("panelScale",4);settings_.setValue("customScale",1);}else{auto *screen=QGuiApplication::primaryScreen();const int width=LookoutLayout::presetWidth(1,screen?screen->availableGeometry().size():QSize(1920,1080));settings_.setValue("panelScale",1);settings_.setValue("panelWidth",width+16);settings_.setValue("thumbnailWidth",std::max(80,width-16));}}
 
  settings_.remove("storageApproach");
  settings_.remove("qualityApproach");
  if(!settings_.contains("customSizePercent")){auto *screen=QGuiApplication::primaryScreen();const double normal=LookoutLayout::presetScale(1,screen?screen->availableGeometry().size():QSize(1920,1080));const double custom=settings_.value("customScale",normal).toDouble();settings_.setValue("customSizePercent",std::clamp(int(std::round(custom*100)),50,300));settings_.setValue("customPanelWidth",settings_.value("panelScale",1).toInt()==4?settings_.value("panelWidth",336):QVariant(int(320*custom)+16));settings_.setValue("customThumbnailWidth",settings_.value("panelScale",1).toInt()==4?settings_.value("thumbnailWidth",304):QVariant(std::max(80,int(320*custom)-16)));}
  // Remove obsolete prototype preferences; appearance now follows OBS entirely.
- for(const auto &key:QStringList{"customAccent","accentColor","thumbnail/monitor","thumbnail/corner","thumbnail/offsetX","thumbnail/offsetY","thumbnail/width"})settings_.remove(key);
+ for(const auto &key:QStringList{"backgroundBlur","blurAmount","glowEnabled","glowIntensity","glowSpread","glowSpeed","glowWarningColor","glowCriticalColor","customAccent","accentColor","thumbnail/monitor","thumbnail/corner","thumbnail/offsetX","thumbnail/offsetY","thumbnail/width"})settings_.remove(key);
  if(!settings_.contains("panelMode"))settings_.setValue("panelMode",!settings_.value("enabled",true).toBool()?2:settings_.value("persistent",false).toBool()?1:0);
  LookoutMigration::migrateShortcuts(settings_,names,HotkeyCount);
  settings_.remove("enabled");settings_.remove("persistent");
@@ -273,7 +249,7 @@ LookoutDock::LookoutDock(const QString &file): settings_(file,QSettings::IniForm
   button->setProperty("iconRole",option.icon);
   button->setIconSize(QSize(18,18));
   button->setFixedSize(DockButtonSize,DockButtonSize);
-  button->setCheckable(option.action==DockThumbnail || option.action==DockTextStats ||
+  button->setCheckable(option.action==DockTogglePanels || option.action==DockThumbnail || option.action==DockTextStats ||
                        option.action==DockCapture || option.action==DockHover);
   dockButtons_.insert(option.id,button);
   if(option.action==DockPanels){
@@ -355,17 +331,48 @@ LookoutDock::LookoutDock(const QString &file): settings_(file,QSettings::IniForm
  captureStatus_="Capture exclusion: not checked";
  badge_=new NotificationPanel(nullptr,Qt::Tool|Qt::FramelessWindowHint|Qt::WindowStaysOnTopHint|Qt::WindowDoesNotAcceptFocus|Qt::WindowTransparentForInput);
  badge_->setObjectName("lookout");badge_->setWindowTitle("lookout panels");badge_->setAccessibleName("lookout status panels"); badge_->setAutoFillBackground(false); badge_->setAttribute(Qt::WA_ShowWithoutActivating); badge_->setFixedWidth(360);
- glow_=new GlowOutline(badge_);
  auto *panelRoot=new QVBoxLayout(badge_);panelRoot->setContentsMargins(8,8,8,8);panelRoot->setSpacing(8);
 
  panelLayout_=new QBoxLayout(QBoxLayout::TopToBottom);panelLayout_->setContentsMargins(0,0,0,0);panelLayout_->setSpacing(8);panelRoot->addLayout(panelLayout_);
  information_=new QWidget(badge_);auto *infoLayout=new QVBoxLayout(information_);infoLayout->setContentsMargins(0,0,0,0);infoLayout->setSpacing(8);
  badgeText_=new QLabel;badgeText_->setMargin(8);badgeText_->setWordWrap(true);badgeText_->setTextFormat(Qt::RichText);infoLayout->addWidget(badgeText_);
- stats_=new QWidget;stats_->setObjectName("panelStats");statsLayout_=new QGridLayout(stats_);statsLayout_->setContentsMargins(8,8,8,8);statsLayout_->setHorizontalSpacing(6);statsLayout_->setVerticalSpacing(2);infoLayout->addWidget(stats_);
- for(int i=0;i<StatCount;++i){statIcons_[i]=new QLabel(stats_);statIcons_[i]->setFixedSize(14,14);statNames_[i]=new QLabel(statDefinitions_[i].label.compact,stats_);statNames_[i]->setAccessibleName(statDefinitions_[i].label.full);statNames_[i]->setWordWrap(true);statValues_[i]=new QLabel(stats_);statValues_[i]->setAlignment(Qt::AlignRight|Qt::AlignVCenter);statValues_[i]->setWordWrap(true);}
+ auto statsCard=[&](const char *name,QGridLayout *&layout){
+  auto *card=new QWidget(information_);
+  card->setObjectName(name);
+  layout=new QGridLayout(card);
+  layout->setContentsMargins(8,8,8,8);
+  layout->setHorizontalSpacing(6);
+  layout->setVerticalSpacing(2);
+  return card;
+ };
+ stats_=statsCard("panelStats",statsLayout_);
+ performance_=statsCard("panelPerformance",performanceLayout_);
+ infoLayout->addWidget(stats_);
+ compactStats_=new CompactStatsLabel(information_);
+ compactStats_->setObjectName("panelCompactStats");
+ compactStats_->setWordWrap(true);
+ compactStats_->setTextFormat(Qt::PlainText);
+ compactStats_->setMargin(8);
+ compactStats_->setSizePolicy(QSizePolicy::Preferred,QSizePolicy::Minimum);
+ infoLayout->addWidget(compactStats_);
+ compactStats_->hide();
+ for(int i=0;i<StatCount;++i){
+  auto *card=isPerformanceStat(i)?performance_:stats_;
+  statIcons_[i]=new QLabel(card);
+  statIcons_[i]->setFixedSize(14,14);
+  statNames_[i]=new QLabel(statDefinitions_[i].label.compact,card);
+  statNames_[i]->setAccessibleName(statDefinitions_[i].label.full);
+  statNames_[i]->setWordWrap(true);
+  statValues_[i]=new QLabel(card);
+  statValues_[i]->setAlignment(Qt::AlignRight|Qt::AlignVCenter);
+  statValues_[i]->setWordWrap(true);
+ }
  activeIcons_=new StatusIconsCard(information_);activeIcons_->setObjectName("panelActiveIcons");infoLayout->addWidget(activeIcons_);activeIcons_->hide();iconPop_=new QVariantAnimation(this);iconPop_->setDuration(240);iconPop_->setStartValue(0.0);iconPop_->setEndValue(1.0);connect(iconPop_,&QVariantAnimation::valueChanged,this,[this](const QVariant &value){activeIcons_->setPulse(value.toDouble());});
+ audioLevels_=new AudioLevels(information_);
+ infoLayout->addWidget(audioLevels_);audioLevels_->hide();
  bitrates_=new BitrateCard(information_);bitrates_->setObjectName("panelBitrates");bitrates_->setProperty("readingsInStats",true);infoLayout->addWidget(bitrates_);bitrates_->hide();
  replay_=new ReplayCard(information_);replay_->setObjectName("panelReplay");replay_->setProperty("readingsInStats",true);infoLayout->addWidget(replay_);replay_->hide();
+ infoLayout->addWidget(performance_);
  graphs_=new HistoryGraphs(information_);graphs_->setObjectName("historyGraphs");infoLayout->addWidget(graphs_);graphs_->hide();historyClock_.start();
  for(int metric=0;metric<HistoryGraphs::Count;++metric){graphViews_[metric]=new HistoryGraphs(badge_);graphViews_[metric]->setObjectName(QString("historyGraph%1").arg(metric));graphViews_[metric]->setHistorySource(graphs_);graphViews_[metric]->hide();}
  configureGraphs();
@@ -376,9 +383,9 @@ badgeText_->setObjectName("panelText");
  panelLayout_->addWidget(information_);panelLayout_->addWidget(previewCard_);preview_->hide();previewCard_->hide();
 
  for(auto *widget:badge_->findChildren<QWidget*>())widget->installEventFilter(this);
- cardLayoutTimer_.setSingleShot(true);cardLayoutTimer_.setInterval(0);connect(&cardLayoutTimer_,&QTimer::timeout,this,[this]{if(ready_){static_cast<NotificationPanel*>(badge_)->updateCards();updateGlow();}});
+ cardLayoutTimer_.setSingleShot(true);cardLayoutTimer_.setInterval(0);connect(&cardLayoutTimer_,&QTimer::timeout,this,[this]{if(ready_){static_cast<NotificationPanel*>(badge_)->updateCards();}});
  transformTimer_.setSingleShot(true);connect(&transformTimer_,&QTimer::timeout,this,&LookoutDock::saveTransform);
- glowClock_.start();glowTimer_.setInterval(33);connect(&glowTimer_,&QTimer::timeout,this,&LookoutDock::updateGlow);
+ alertPreviewClock_.start();alertPreviewTimer_.setSingleShot(true);alertPreviewTimer_.setTimerType(Qt::PreciseTimer);connect(&alertPreviewTimer_,&QTimer::timeout,this,&LookoutDock::expireAlertPreview);
  updateIcons();
  dismiss_.setSingleShot(true);
  connect(&dismiss_,&QTimer::timeout,this,[this]{
@@ -393,8 +400,16 @@ badgeText_->setObjectName("panelText");
  thumbnailAlertPreview_.setSingleShot(true);
  thumbnailAlertPreview_.setInterval(10000);
  connect(&thumbnailAlertPreview_,&QTimer::timeout,this,&LookoutDock::refreshPanel);
+ static_assert(std::size(names)==HotkeyCount);
+ const DockAction shortcutActions[]={DockShowPanels,DockHidePanels,DockDisablePanels,DockThumbnail,DockMetrics,
+  DockCapture,DockCorners,DockPresets,DockTogglePanels,DockCycleDetail,DockTextStats,DockCycleGraphs,
+  DockCycleIcons,DockVolume,DockHover,DockDismissAlerts,DockResetPosition,DockEditPlacement,DockSettings};
+ static_assert(std::size(shortcutActions)==HotkeyCount);
+ const auto labels=shortcutLabels();
  for(int i=0;i<HotkeyCount;i++) {
-  keyData_[i]={this,i}; keys_[i]=obs_hotkey_register_frontend(names[i],descriptions[i],hotkey,&keyData_[i]);
+  const auto description=("lookout: "+labels[i]).toUtf8();
+  keyData_[i]={this,shortcutActions[i]};
+  keys_[i]=obs_hotkey_register_frontend(names[i],description.constData(),hotkey,&keyData_[i]);
   auto bytes=settings_.value(names[i]).toByteArray();
   obs_data_t *data=bytes.isEmpty()?nullptr:obs_data_create_from_json(bytes.constData());
   if(data) {obs_data_array_t *a=obs_data_get_array(data,"bindings"); if(a){obs_hotkey_load(keys_[i],a); obs_data_array_release(a);} obs_data_release(data);}
@@ -409,10 +424,10 @@ badgeText_->setObjectName("panelText");
 LookoutDock::~LookoutDock() {
  delete quick_;quick_=nullptr;
  os_cpu_usage_info_destroy(cpuSampler_);
- detachReplay();iconPop_->stop();timer_.stop();glowTimer_.stop();transformTimer_.stop();cardLayoutTimer_.stop();badge_->removeEventFilter(this);if(dialog_)dialog_->removeEventFilter(this); obs_frontend_remove_event_callback(event,this); saveKeys();
+ detachReplay();iconPop_->stop();timer_.stop();alertPreviewTimer_.stop();transformTimer_.stop();cardLayoutTimer_.stop();badge_->removeEventFilter(this);if(dialog_)dialog_->removeEventFilter(this); obs_frontend_remove_event_callback(event,this); saveKeys();
  for(auto key:keys_) obs_hotkey_unregister(key);
  pool_.waitForDone(); if(lastOutput_) obs_output_release(lastOutput_);
- delete dialog_.data(); if(lastStream_)obs_output_release(lastStream_); delete glow_;delete badge_;
+ delete dialog_.data(); if(lastStream_)obs_output_release(lastStream_); delete badge_;
 }
 void LookoutDock::resizeEvent(QResizeEvent *event){
  QWidget::resizeEvent(event);layoutDockActions();
@@ -434,7 +449,7 @@ QSize LookoutDock::sizeHint() const {
  const bool labels=dockShowsLabels() && !dockOrder_.isEmpty();
  const int rows=std::max(1,labels?int(dockOrder_.size()):(int(dockOrder_.size())+2)/3);
  const int width=labels?std::max(DockLabelsMinimumWidth,preferredDockButtonWidth()+2*DockMargin):100;
- return QSize(width,2*DockMargin+rows*DockButtonSize+(rows-1)*DockSpacing);
+ return QSize(width,2*DockMargin+rows*DockButtonSize+(rows-1)*DockSpacing+(dockStatus_?DockStatusHeight:0));
 }
 void LookoutDock::applyDockOrder(const QStringList &order){
  dockOrder_.clear();
@@ -489,10 +504,17 @@ void LookoutDock::layoutDockActions(){
  const int count=int(dockOrder_.size());
  const bool labels=dockShowsLabels();
  setMinimumWidth(labels && count>0?DockLabelsMinimumWidth:DockButtonSize+2*DockMargin);
- if(count==0){setMinimumHeight(2*DockMargin);return;}
  const int available=std::max(DockButtonSize,width()-2*DockMargin);
  const int buttonWidth=std::min(available,preferredDockButtonWidth());
  const int pitchX=buttonWidth+DockSpacing,pitchY=DockButtonSize+DockSpacing;
+ const int statusHeight=dockStatus_?DockStatusHeight:0;
+ if(dockStatus_){
+  const QString status=dockStatus_->property("overlayState").toString();
+  const int textWidth=std::max(1,width()-2*DockMargin);
+  dockStatus_->setGeometry(DockMargin,0,textWidth,statusHeight);
+  dockStatus_->setText(dockStatus_->fontMetrics().elidedText(status,Qt::ElideRight,textWidth));
+ }
+ if(count==0){setMinimumHeight(2*DockMargin+statusHeight);return;}
  const int columns=std::clamp((available+DockSpacing)/pitchX,1,count);
  const int left=(width()-(columns*pitchX-DockSpacing))/2;
  for(int i=0;i<count;++i){
@@ -501,22 +523,55 @@ void LookoutDock::layoutDockActions(){
     std::max(0,buttonWidth-DockLabelPadding)):QString();
   button->setText(label);
   button->setFixedSize(buttonWidth,DockButtonSize);
-  button->move(left+(i%columns)*pitchX,DockMargin+(i/columns)*pitchY);
+  button->move(left+(i%columns)*pitchX,statusHeight+DockMargin+(i/columns)*pitchY);
  }
  const int rows=(count+columns-1)/columns;
- setMinimumHeight(2*DockMargin+rows*pitchY-DockSpacing);
+ setMinimumHeight(2*DockMargin+rows*pitchY-DockSpacing+statusHeight);
+}
+void LookoutDock::setDockStatus(const QString &status,const QString &reason){
+ if(!dockStatus_)return;
+ if(dockStatus_->property("overlayState").toString()!=status){
+  dockStatus_->setProperty("overlayState",status);
+  dockStatus_->setAccessibleName(QStringLiteral("lookout · %1").arg(status));
+  layoutDockActions();
+ }
+ const bool paused=!reason.isEmpty();
+ if(!dockStatus_->property("paused").isValid() || dockStatus_->property("paused").toBool()!=paused){
+  dockStatus_->setProperty("paused",paused);
+  dockStatus_->style()->unpolish(dockStatus_);
+  dockStatus_->style()->polish(dockStatus_);
+ }
+ const auto tip=reason.isEmpty()?status:reason;
+ if(dockStatus_->toolTip()!=tip)dockStatus_->setToolTip(tip);
 }
 void LookoutDock::updateIcons(){
  updateBranding();
  const bool dark=obs_frontend_is_theme_dark();
  if(iconsInitialized_ && iconsDark_==dark)return;
  iconsInitialized_=true;iconsDark_=dark;
+ if(dockStatus_){
+  setAttribute(Qt::WA_StyledBackground,true);
+  setStyleSheet(QStringLiteral(
+   "QWidget#lookout {background:%1;border:1px solid %2;border-radius:7px;}"
+   "QPushButton {background:%3;color:%4;border:1px solid %5;border-radius:5px;padding:2px 5px;}"
+   "QPushButton:hover {background:%6;} QPushButton:pressed,QPushButton:checked {background:%7;}"
+   "QPushButton:focus {border:2px solid %8;} QPushButton:disabled {color:%9;border-color:%2;}"
+   "QMenu {background:%1;color:%4;border:1px solid %5;padding:3px;}"
+   "QMenu::item {padding:5px 12px 5px 24px;} QMenu::item:selected {background:%7;}"
+   "QMenu::item:disabled {color:%9;}"
+   "QLabel#lookoutDockStatus {color:%10;border:none;font-size:12px;}"
+   "QLabel#lookoutDockStatus[paused=\"true\"] {color:%11;}")
+   .arg(dark?"#20262d":"#e8eef2",dark?"#35404a":"#cbd6de",dark?"#222a33":"#fdfefe",
+        dark?"#edf1f5":"#233138",dark?"#637386":"#8595a4",dark?"#2b3744":"#e7eff7",
+        dark?"#233950":"#dcebf9",dark?"#b4d5ff":"#245b9c")
+   .arg(dark?"#81909e":"#606e78",dark?"#aebac6":"#435765",dark?"#f9d393":"#795010"));
+ }
  for(auto *button:findChildren<QAbstractButton*>())if(button->property("iconRole").isValid())button->setIcon(uiIcon(button->property("iconRole").toString()));
  for(int i=0;i<StatCount;++i)statIcons_[i]->setPixmap(uiIcon(statDefinitions_[i].icon).pixmap(14,14));
  if(dialog_){if(auto *tabs=dialog_->findChild<QTabWidget*>()){tabs->setTabIcon(0,uiIcon("thumbnail"));tabs->setTabIcon(1,uiIcon("alerts"));tabs->setTabIcon(2,uiIcon("hotkeys"));tabs->setTabIcon(3,uiIcon("about"));}if(auto *sections=dialog_->findChild<QTabWidget*>("appearanceSections")){sections->setTabIcon(0,uiIcon("layout"));sections->setTabIcon(1,uiIcon("settings"));sections->setTabIcon(2,uiIcon("graphs"));}}
 }
 bool LookoutDock::darkLogo() const {
- const bool followsObs=quick_?quick_->panelDesign()=="obs":settings_.value("graphAppearance",1).toInt()==0;
+ const bool followsObs=LookoutVisuals::themeId(settings_.value("panelDesign").toString(),settings_.value("graphAppearance",0).toInt())=="obs";
  if(followsObs)return obs_frontend_is_theme_dark();
  const int mode=std::clamp(settings_.value("logoTheme",0).toInt(),0,2);if(mode)return mode==2;
 #ifdef _WIN32
@@ -526,8 +581,8 @@ bool LookoutDock::darkLogo() const {
 #endif
 }
 void LookoutDock::updateBranding(bool force){
- const bool dark=darkLogo();const qreal dpr=devicePixelRatioF(),dialogDpr=dialog_?dialog_->devicePixelRatioF():0;if(!force && brandingInitialized_ && brandingDark_==dark && qFuzzyCompare(brandingDpr_,dpr) && qFuzzyCompare(brandingDialogDpr_,dialogDpr)){if(auto *dock=qobject_cast<QDockWidget*>(parentWidget()))if(dock->windowIcon().cacheKey()!=windowIcon().cacheKey())dock->setWindowIcon(windowIcon());return;}brandingInitialized_=true;brandingDark_=dark;brandingDpr_=dpr;brandingDialogDpr_=dialogDpr;
- const QIcon icon=LookoutBrand::icon(dark,64,dpr);setWindowIcon(icon);if(auto *dock=qobject_cast<QDockWidget*>(parentWidget()))dock->setWindowIcon(icon);
+ const bool dark=darkLogo();const qreal dpr=devicePixelRatioF(),dialogDpr=dialog_?dialog_->devicePixelRatioF():0;if(!force && brandingInitialized_ && brandingDark_==dark && qFuzzyCompare(brandingDpr_,dpr) && qFuzzyCompare(brandingDialogDpr_,dialogDpr))return;brandingInitialized_=true;brandingDark_=dark;brandingDpr_=dpr;brandingDialogDpr_=dialogDpr;
+ const QIcon icon=LookoutBrand::icon(dark,64,dpr);
 
  if(badge_)badge_->setWindowIcon(icon);
  if(dialog_){dialog_->setWindowIcon(icon);if(auto *pixels=dialog_->findChild<QDialog*>("pixelControls"))pixels->setWindowIcon(icon);if(auto *image=dialog_->findChild<QLabel*>("lookoutBadge"))image->setPixmap(LookoutBrand::badge(dark,80,dialogDpr));if(auto *about=dialog_->findChild<QTabWidget*>())about->setTabIcon(3,icon);}
@@ -547,7 +602,13 @@ void LookoutDock::event(obs_frontend_event e, void *data) {
   self->hidePanel();if(self->quick_)self->quick_->stop(); self->setEnabled(false); self->saveKeys(); return;
  }
  if(e==OBS_FRONTEND_EVENT_FINISHED_LOADING) {
-  self->ready_=true; self->setEnabled(true); self->timer_.start(2000); self->tick(); return;
+  self->ready_=true;
+  if(!self->pendingQuickExecutable_.isEmpty()){
+   const auto executable=self->pendingQuickExecutable_;
+   self->pendingQuickExecutable_.clear();
+   self->enableQuickRenderer(executable);
+  }
+  self->setEnabled(true); self->timer_.start(2000); self->tick(); return;
  }
  if(!self->ready_) return;
  switch(e){
@@ -596,22 +657,25 @@ void LookoutDock::place(QWidget *window,const QString &prefix){
  auto *screen=screens.value(settings_.value(prefix+"monitor",0).toInt(),QGuiApplication::primaryScreen());
  if(!screen)return;
  const QRect r=screen->availableGeometry();
- const int halo=overlayPadding();window->layout()->setContentsMargins(8+halo,8+halo,8+halo,8+halo);
+ window->layout()->setContentsMargins(8,8,8,8);
  placing_=true;
  const bool showMetrics=!information_->isHidden();
  const bool showThumbnail=!previewCard_->isHidden();
  const int position=std::clamp(settings_.value("thumbnailPosition",0).toInt(),0,3);
- const int thumbnailWidth=std::clamp(settings_.value("thumbnailWidth",320).toInt(),80,800);
+ const int thumbnailWidth=groupedThumbnailWidth(r.size());
  int panelWidth=std::clamp(settings_.value("panelWidth",520).toInt(),128,960);
+ if(!compactStats_->isHidden())panelWidth=std::min(r.width(),std::max(panelWidth,compactStats_->sizeHint().width()+16));
  const bool compactIcons=iconStripMode() && badgeText_->isHidden();
  if(iconStripMode()){
   if(compactIcons)panelWidth=std::max(32,activeIcons_->maximumWidth()+16);
   else if(showThumbnail)panelWidth=thumbnailWidth+32;
  }
+ const bool iconSummary=!compactStats_->isHidden() && panelPresentation()==PanelPresentation::Icons;
+ if(iconSummary)panelWidth=compactStats_->maximumWidth()+16;
  const int spacing=panelLayout_->spacing();
  const auto widths=LookoutLayout::groupedWidths(r.width(),panelWidth,thumbnailWidth,spacing,
-  position>=2,showMetrics,showThumbnail,!compactIcons);
- const int actualWidth=widths.window+2*halo;
+  position>=2,showMetrics,showThumbnail,false);
+ const int actualWidth=widths.window;
  if(window->minimumWidth()!=actualWidth || window->maximumWidth()!=actualWidth)window->setFixedWidth(actualWidth);
  if(widths.alongside)panelLayout_->setDirection(position==2?QBoxLayout::RightToLeft:QBoxLayout::LeftToRight);
  else panelLayout_->setDirection(position==0 || position==2?QBoxLayout::BottomToTop:QBoxLayout::TopToBottom);
@@ -625,9 +689,12 @@ void LookoutDock::place(QWidget *window,const QString &prefix){
  // The hidden widget tree still needs to report the new size of restored rows.
  statsLayout_->invalidate();
  stats_->updateGeometry();
+ performanceLayout_->invalidate();
+ performance_->updateGeometry();
  bitrates_->updateGeometry();replay_->updateGeometry();activeIcons_->updateGeometry();
  auto *informationLayout=information_->layout();
  informationLayout->setAlignment(activeIcons_,edge);
+ informationLayout->setAlignment(compactStats_,iconSummary?edge:Qt::Alignment{});
  informationLayout->invalidate();
  if(showThumbnail){
   const int infoHeight=!showMetrics || widths.alongside?0:spacing+
@@ -644,15 +711,16 @@ void LookoutDock::place(QWidget *window,const QString &prefix){
  window->layout()->setGeometry(window->rect());
  informationLayout->setGeometry(information_->rect());
  statsLayout_->setGeometry(stats_->rect());
+ performanceLayout_->setGeometry(performance_->rect());
  const int dx=std::max(0,settings_.value(prefix+"offsetX",24).toInt());
  const int dy=std::max(0,settings_.value(prefix+"offsetY",24).toInt());
  const int right=std::max(r.left(),r.right()-widths.window+1);
- const int bottom=std::max(r.top(),r.bottom()-(window->height()-2*halo)+1);
+ const int bottom=std::max(r.top(),r.bottom()-(window->height())+1);
  const int x=corner%2?right-dx:r.left()+dx;
  const int y=corner<2?r.top()+dy:bottom-dy;
  const bool custom=settings_.value("customPosition",false).toBool();
  static_cast<NotificationPanel*>(badge_)->updateCards();
- window->move(std::clamp(custom?settings_.value("positionX",x).toInt():x,r.left(),right)-halo,std::clamp(custom?settings_.value("positionY",y).toInt():y,r.top(),bottom)-halo);
+ window->move(std::clamp(custom?settings_.value("positionX",x).toInt():x,r.left(),right),std::clamp(custom?settings_.value("positionY",y).toInt():y,r.top(),bottom));
  placing_=false;
 }
 QString LookoutDock::overlayBlockReason() const {
@@ -684,7 +752,7 @@ bool LookoutDock::showProtected(QWidget *window){
  const bool publicPanel=settings_.value("showInCaptures",false).toBool();
  const auto blockReason=overlayBlockReason();
  if(!blockReason.isEmpty()){
-  window->hide();setCaptureStatus(blockReason);return false;
+  window->hide();setCaptureStatus(blockReason);setPanelWarning(blockReason);return false;
  }
  window->winId();
 #ifdef _WIN32
@@ -692,12 +760,15 @@ bool LookoutDock::showProtected(QWidget *window){
  const DWORD requested=publicPanel?0:0x11;
  const bool alreadySet=GetWindowDisplayAffinity(hwnd,&affinity) && affinity==requested;
  if(!alreadySet && (!SetWindowDisplayAffinity(hwnd,requested) || !GetWindowDisplayAffinity(hwnd,&affinity) || affinity!=requested)){
-  window->hide();setCaptureStatus("Panel hidden: capture visibility could not be verified");return false;
+  const QString reason="Windows capture exclusion could not be verified";
+  window->hide();setCaptureStatus(reason);setPanelWarning(reason);return false;
  }
  setCaptureStatus(publicPanel?"Panels can appear in desktop capture":"Windows capture exclusion is on");
+ setPanelWarning({});
  if(!window->isVisible()){placing_=true;window->show();placing_=false;}return true;
 #else
- if(!publicPanel){window->hide();setCaptureStatus("Private panel requires Windows");return false;}
+ if(!publicPanel){const QString reason="Private panels require Windows";window->hide();setCaptureStatus(reason);setPanelWarning(reason);return false;}
+ setPanelWarning({});
  if(!window->isVisible()){placing_=true;window->show();placing_=false;}return true;
 #endif
 }
@@ -762,22 +833,34 @@ void LookoutDock::setDisplayMode(int mode){
  }
 }
 bool LookoutDock::iconStripMode() const {
- return !textStatsEnabled() && graphVisibility()==VisibilityOff && iconVisibility()!=VisibilityOff;
+ if(panelPresentation()!=PanelPresentation::Full)return false;
+ const bool meterPanel=settings_.value("audioLevels",false).toBool() &&
+  !settings_.value("audioLevelSources").toStringList().isEmpty();
+ return !meterPanel && !textStatsEnabled() && graphVisibility()==VisibilityOff && iconVisibility()!=VisibilityOff;
 }
 bool LookoutDock::graphsEnabled() const {
  return std::any_of(std::begin(HistoryGraphs::metrics),std::end(HistoryGraphs::metrics),
   [this](const auto &metric){return visibleGraphMode(metric.id)!=GraphOff;});
 }
+bool LookoutDock::isPerformanceStat(int stat){
+ return stat==EncoderStat || stat==NetworkStat || stat==CpuStat || stat==MemoryStat;
+}
 void LookoutDock::layoutStats(int){
- int position=0;
- for(int i=0;i<StatCount;++i){
-  for(auto *widget:{statIcons_[i],statNames_[i],statValues_[i]})statsLayout_->removeWidget(widget);
-  const bool selected=hasReading(i);
+ unsigned selectedStats=0;
+ for(int i=0;i<StatCount;++i)if(hasReading(i))selectedStats|=1u<<i;
+ if(selectedStats==laidOutStats_)return;
+ laidOutStats_=selectedStats;
+ int sessionRow=0,performanceRow=0;
+ for(int i:statOrder_){
+  auto *layout=isPerformanceStat(i)?performanceLayout_:statsLayout_;
+  for(auto *widget:{statIcons_[i],statNames_[i],statValues_[i]})layout->removeWidget(widget);
+  const bool selected=selectedStats & (1u<<i);
   statIcons_[i]->setVisible(selected);statNames_[i]->setVisible(selected);statValues_[i]->setVisible(selected);
   if(!selected)continue;
-  statsLayout_->addWidget(statIcons_[i],position,0);
-  statsLayout_->addWidget(statNames_[i],position,1);
-  statsLayout_->addWidget(statValues_[i],position,2);
+  auto &position=isPerformanceStat(i)?performanceRow:sessionRow;
+  layout->addWidget(statIcons_[i],position,0);
+  layout->addWidget(statNames_[i],position,1);
+  layout->addWidget(statValues_[i],position,2);
   ++position;
  }
 }
@@ -796,8 +879,8 @@ void LookoutDock::updateStatusIcons(){
    if(it.key()!=lastAlertTitle_)append(it.key(),it->text,alertColor(it.key(),it->critical),false);
   if(const auto latest=alerts_.constFind(lastAlertTitle_);latest!=alerts_.cend())
    append(latest.key(),latest->text,alertColor(latest.key(),latest->critical),false);
-  if(glowPreviewUntil_>glowClock_.elapsed() && !previewAlertTitle_.isEmpty())
-   append(previewAlertTitle_,previewAlertBody_,alertColor(previewAlertTitle_,glowPreviewRisk_>=1),true);
+  if(alertPreviewUntil_>alertPreviewClock_.elapsed() && !previewAlertTitle_.isEmpty())
+   append(previewAlertTitle_,previewAlertBody_,alertColor(previewAlertTitle_,alertPreviewRisk_>=1),true);
  }
  QVector<StatusIconsCard::AlertIcon> statuses;
  const QColor inactive=palette.color(QPalette::PlaceholderText),normal=palette.color(QPalette::WindowText);
@@ -818,9 +901,59 @@ void LookoutDock::updateStatusIcons(){
  activeIcons_->setPersistentIcons(statuses);activeIcons_->setScale(panelScale());activeIcons_->setState(false,false,icons);const QString next=fingerprint.join("|");if(next!=iconFingerprint_ && !icons.isEmpty()){iconPop_->stop();activeIcons_->setPulse(0);iconPop_->start();}iconFingerprint_=next;
  activeIcons_->setMaximumWidth(std::max(1,activeIcons_->sizeHint().width()));
 }
+LookoutDock::PanelPresentation LookoutDock::panelPresentation() const {
+ const auto value=settings_.value("panelPresentation","full").toString();
+ if(value=="minimal")return PanelPresentation::Minimal;
+ if(value=="icons")return PanelPresentation::Icons;
+ return PanelPresentation::Full;
+}
+
+QString LookoutDock::diskSpaceText() const {
+ if(freeBytes_<0)return QStringLiteral("Unavailable");
+ const double freeGiB=freeBytes_/BytesPerGiB;
+ return freeGiB>0 && freeGiB<.1?QStringLiteral("<0.1 GiB"):QStringLiteral("%1 GiB").arg(freeGiB,0,'f',1);
+}
+
+QJsonArray LookoutDock::compactReadings() const {
+ QJsonArray readings;
+ if(metricsVisible_ && metricEnabled("recording"))
+  readings.append(QJsonObject{{"kind","recording"},{"label","Rec"},{"value",statValues_[RecordingStat]->text()},
+    {"active",recordingActive_ && !recordingPaused_}});
+ if(metricsVisible_ && metricEnabled("storage")){
+  const bool valid=freeBytes_>=0 && totalBytes_>0;
+  const double fraction=valid?std::clamp(double(freeBytes_)/totalBytes_,0.0,1.0):0.0;
+  const double risk=alertPreviewMetric_==StorageStat && alertPreviewUntil_>alertPreviewClock_.elapsed()
+   ? alertPreviewRisk_:metricRisk(StorageStat);
+  readings.append(QJsonObject{{"kind","storage"},{"label","Disk Space"},{"value",diskSpaceText()},
+    {"known",valid},{"fraction",fraction},
+    {"alertColor",risk>=0?warningColor(risk).name():QString{}}});
+ }
+ if(metricsVisible_ && settings_.value("audioLevels",false).toBool()){
+  const auto meters=audioLevels_->readings(false);
+  const auto selected=settings_.value("audioLevelSources").toStringList();
+  for(const auto &id:selected){
+   const auto found=std::find_if(meters.begin(),meters.end(),[&](const QJsonValue &meter){
+    return meter.toObject()["id"].toString()==id;
+   });
+   if(found==meters.end())continue;
+   const auto name=found->toObject()["name"].toString();
+   const bool microphone=name.startsWith("Mic",Qt::CaseInsensitive);
+   readings.append(QJsonObject{{"kind","audio"},{"id",id},{"label",microphone?QStringLiteral("Mic"):name},{"source",name}});
+   break;
+  }
+ }
+ const bool previewAlert=alertPreviewUntil_>alertPreviewClock_.elapsed() && !previewAlertTitle_.isEmpty();
+ if(panelPresentation()==PanelPresentation::Icons && (alertActive_ || sessionNotice_ || previewAlert)){
+  const QString title=previewAlert?previewAlertTitle_:lastAlertTitle_;
+  const bool critical=previewAlert?alertPreviewRisk_>=1:alerts_.value(title).critical;
+  readings.append(QJsonObject{{"kind","alert"},{"label",title},{"alertColor",alertColor(title,critical).name()}});
+ }
+ return readings;
+}
+
 void LookoutDock::updateStats(){
  auto percent=[](const QString &text){const int split=text.indexOf(QString::fromUtf8(" · "));const QString value=split>=0?text.mid(split+3):text;return value.contains('%')?value.section('%',0,0)+"%":value;};
- const double diskGiB=double(freeBytes_)/(1024*1024*1024);const QString disk=freeBytes_<0?"Unavailable":freeBytes_>0 && diskGiB<.1?"<0.1 GiB":QString("%1 GiB").arg(diskGiB,0,'f',1);
+ const QString disk=diskSpaceText();
  QString diskTime="Idle";
  if(recordingActive_){
   if(freeBytes_==0)diskTime="0 min";
@@ -851,7 +984,14 @@ void LookoutDock::updateStats(){
   bitrate=QString("R %1 · S %2").arg(rate(recordingBitrate_),rate(streamingBitrate_));
  else if(recordingActive_ || streamingActive_)
   bitrate=rate(recordingActive_?recordingBitrate_:streamingBitrate_);
- const QStringList values={recordingActive_?"Active":"Inactive",disk,streamingActive_?"LIVE":"Inactive",
+ QString recording=recordingActive_?"Active":"Inactive";
+ if(recordingPaused_)recording="Paused";
+ else if(recordingActive_ && recordingSeconds_>=0){
+  const auto seconds=recordingSeconds_;
+  recording=seconds>=3600?QString("%1:%2:%3").arg(seconds/3600).arg(seconds/60%60,2,10,QChar('0')).arg(seconds%60,2,10,QChar('0')):
+   QString("%1:%2").arg(seconds/60).arg(seconds%60,2,10,QChar('0'));
+ }
+ const QStringList values={recording,disk,streamingActive_?"LIVE":"Inactive",
    percent(encoderText_),cameraActive_?"Active":"Inactive",percent(networkText_),cpu,memory,diskTime,bitrate,replay};
  for(int i=0;i<StatCount;++i)statValues_[i]->setText(values[i]);
  applyMetricColors();
@@ -860,8 +1000,10 @@ void LookoutDock::updateStats(){
 void LookoutDock::refreshPanel(){
  if(dragging_ || transformTimer_.isActive())return;
  const bool iconsOnly=iconStripMode();
+ const auto presentation=panelPresentation();
+ const bool full=presentation==PanelPresentation::Full;
  setIndependentLayout(settings_.value("independentCards",false).toBool() && !iconsOnly);configureGraphs();applyPanelAppearance();syncVisibilityControls();
- const bool previewing=glowPreviewUntil_>glowClock_.elapsed();
+ const bool previewing=alertPreviewUntil_>alertPreviewClock_.elapsed();
  const bool thumbnailPreview=thumbnailAlertPreview_.isActive();
  const bool transitionPreview=quick_ && quick_->transitionPreviewActive();
  if(panelMode()==2){
@@ -878,21 +1020,52 @@ void LookoutDock::refreshPanel(){
   return;
  }
  const bool alertPreview=previewing && !previewAlertTitle_.isEmpty(),showMetrics=metricsVisible_;
- const bool anyStatus=std::any_of(std::begin(statDefinitions_),std::end(statDefinitions_),
-   [this](const auto &metric){return metricEnabled(metric.id);});
+ bool anySession=false,anyPerformance=false;
+ for(int i=0;i<StatCount;++i)if(hasReading(i))(isPerformanceStat(i)?anyPerformance:anySession)=true;
  const bool thumbnail=thumbnailDisplayed();preview_->setVisible(thumbnail);previewCard_->setVisible(thumbnail);updateAlertIcon();
- updateStats();updateStatusIcons();activeIcons_->setVisible(showMetrics && activeIcons_->iconCount()>0);
- stats_->setVisible(textStatsEnabled() && anyStatus && (showMetrics || (previewing && !alertPreview)));
- replay_->setVisible(showMetrics && visibleGraphMode("replay")!=GraphOff);
- graphs_->setVisible(showMetrics && graphsEnabled() && !separateGraphCards());
+ updateStats();if(full)updateStatusIcons();activeIcons_->setVisible(full && showMetrics && activeIcons_->iconCount()>0);
+ const bool showText=full && textStatsEnabled() && (showMetrics || (previewing && !alertPreview));
+ stats_->setVisible(showText && anySession);
+ performance_->setVisible(showText && anyPerformance);
+ replay_->setVisible(full && showMetrics && visibleGraphMode("replay")!=GraphOff);
+ graphs_->setVisible(full && showMetrics && graphsEnabled() && !separateGraphCards());
  for(int metric=0;metric<HistoryGraphs::Count;++metric)
-  graphViews_[metric]->setVisible(separateGraphCards() && showMetrics && visibleGraphMode(HistoryGraphs::metrics[metric].id)!=GraphOff);
+  graphViews_[metric]->setVisible(full && separateGraphCards() && showMetrics && visibleGraphMode(HistoryGraphs::metrics[metric].id)!=GraphOff);
  updateBitrateCard();
- QStringList callouts;for(auto it=alerts_.cbegin();it!=alerts_.cend();++it){QString detail=it->text.toHtmlEscaped();detail.replace("\n","<br/>");callouts<<"<b>"+it.key().toHtmlEscaped()+"</b><br/>"+detail;}
- if(alertPreview)callouts<<"<b>Preview · "+previewAlertTitle_.toHtmlEscaped()+"</b><br/>"+previewAlertBody_.toHtmlEscaped();
+ if(!full)bitrates_->hide();
+ QStringList callouts;
+ const auto appendAlert=[&](const QString &title,QString detail,const QColor &ink){
+  detail=detail.toHtmlEscaped().replace("\n","<br/>");
+  callouts<<QStringLiteral("<span style=\"color:%1\"><b>%2</b><br/>%3</span>")
+   .arg(ink.name(),title.toHtmlEscaped(),detail);
+ };
+ for(auto it=alerts_.cbegin();it!=alerts_.cend();++it)appendAlert(it.key(),it->text,alertColor(it.key(),it->critical));
+ if(alertPreview)appendAlert(QStringLiteral("Preview · ")+previewAlertTitle_,previewAlertBody_,
+  alertColor(previewAlertTitle_,alertPreviewRisk_>=1));
  const bool compactAlert=displayMode()!=0 && !activeIcons_->isHidden() && activeIcons_->hasAlerts();
- badgeText_->setText(callouts.join("<br/><br/>"));badgeText_->setVisible(!compactAlert && !callouts.isEmpty());
- bool infoVisible=false;for(auto *card:QVector<QWidget*>{stats_,replay_,bitrates_,graphs_,badgeText_,activeIcons_})infoVisible|=!card->isHidden();information_->setVisible(infoVisible);
+ badgeText_->setText(callouts.join("<br/><br/>"));
+ badgeText_->setVisible(presentation!=PanelPresentation::Icons && !compactAlert && !callouts.isEmpty());
+ const bool idleHidden=(!editMode_ || editHidden_) && !previewing && !thumbnailPreview && !transitionPreview && !alertActive_ && !sessionNotice_ && panelMode()!=1;
+ const bool showLevels=!idleHidden && panelMode()!=2 && (full || showMetrics) && settings_.value("audioLevels",false).toBool();
+ audioLevels_->setDbScaleVisible(settings_.value("audioDbScale",false).toBool());
+ audioLevels_->selectSources(showLevels?settings_.value("audioLevelSources").toStringList():QStringList{});
+ audioLevels_->setVisible(full && showLevels && audioLevels_->hasMeters());
+ const auto compact=full?QJsonArray{}:compactReadings();
+ if(!compact.isEmpty()){
+  QStringList entries;
+  for(const auto &item:compact){
+   const auto row=item.toObject();
+   entries.append(row["kind"]=="audio"?QString("%1  −60 dB").arg(row["label"].toString()):
+    row["label"].toString()+"  "+row["value"].toString());
+  }
+  const bool iconSummary=presentation==PanelPresentation::Icons;
+  const auto text=iconSummary?QString{}:entries.join("   ·   ");
+  if(compactStats_->text()!=text)compactStats_->setText(text);
+  static_cast<CompactStatsLabel*>(compactStats_)->setReadings(compact,iconSummary,font(),
+   QFontMetricsF(statValues_[0]->font()).height()*.8);
+ }
+ compactStats_->setVisible(!compact.isEmpty());
+ bool infoVisible=false;for(auto *card:QVector<QWidget*>{stats_,performance_,compactStats_,replay_,bitrates_,graphs_,badgeText_,activeIcons_,audioLevels_})infoVisible|=!card->isHidden();information_->setVisible(infoVisible);
  bool contentVisible=thumbnail || infoVisible;for(auto *view:graphViews_)contentVisible|=!view->isHidden();
  if(transitionPreview && !contentVisible){
   badgeText_->setText("Transition preview");
@@ -900,8 +1073,7 @@ void LookoutDock::refreshPanel(){
   information_->show();
   contentVisible=true;
  }
- const bool idleHidden=(!editMode_ || editHidden_) && !previewing && !thumbnailPreview && !transitionPreview && !alertActive_ && !sessionNotice_ && panelMode()!=1;
- if(!contentVisible || idleHidden){hidePanel();return;}place(badge_,"");presentPanel();updateGlow();
+ if(!contentVisible || idleHidden){hidePanel();return;}place(badge_,"");presentPanel();
 }
 
 void LookoutDock::dismissAlert(){dismiss_.stop();alerts_.clear();alertActive_=false;sessionNotice_=false;refreshPanel();}
@@ -1003,6 +1175,9 @@ void LookoutDock::tick(){
  const bool paused=recordingActive_ && output && obs_output_paused(output);
  recordingSpace_.update(paused || recordingPaused_ || storagePath_.isEmpty()?std::nullopt:recordingBitrate_);
  recordingPaused_=paused;
+ const auto frameInterval=obs_get_frame_interval_ns();
+ const int recordedFrames=recordingActive_ && output?obs_output_get_total_frames(output):0;
+ recordingSeconds_=recordedFrames>0 && frameInterval?qint64(double(recordedFrames)*frameInterval/1000000000.0):-1;
  auto *video=output?obs_get_video():nullptr;int total=output && video?int(video_output_get_total_frames(video)):0;
  int skipped=output && video?int(video_output_get_skipped_frames(video)):0;
  double percent=0;encoderSampleValid_=output && output==lastOutput_ && total>lastTotal_ && skipped>=lastSkipped_;if(encoderSampleValid_)percent=100.0*(skipped-lastSkipped_)/(total-lastTotal_);
@@ -1065,10 +1240,16 @@ void LookoutDock::openSettings(){
  auto *displayGroup=new QGroupBox("Display"),*positionGroup=new QGroupBox("Position and size");columns->addWidget(displayGroup,1);columns->addWidget(positionGroup,1);columns->setAlignment(Qt::AlignTop);
  auto *displayLayout=new QVBoxLayout(displayGroup),*positionLayout=new QVBoxLayout(positionGroup);
  auto *profileForm=new QFormLayout;displayLayout->addLayout(profileForm);
- auto *appearance=new QComboBox;appearance->setObjectName("graphAppearance");appearance->addItems({"OBS theme","Gradient lines","Layered areas","Neon traces","Embossed violet","Glass ribbon","Terminal","Studio slate","lookout"});appearance->setCurrentIndex(std::clamp(settings_.value("graphAppearance",1).toInt(),0,8));profileForm->addRow("Panel design",appearance);
+ auto *appearance=new QComboBox;appearance->setObjectName("panelDesign");appearance->addItems(LookoutVisuals::themeNames());
+ appearance->setCurrentIndex(LookoutVisuals::themeIds().indexOf(LookoutVisuals::themeId(settings_.value("panelDesign").toString(),settings_.value("graphAppearance",0).toInt())));
+ profileForm->addRow("Panel theme",appearance);
  auto *logoTheme=new QComboBox;logoTheme->setObjectName("logoTheme");logoTheme->addItems({"System","Light","Dark"});logoTheme->setCurrentIndex(std::clamp(settings_.value("logoTheme",0).toInt(),0,2));logoTheme->setEnabled(appearance->currentIndex()!=0);logoTheme->setToolTip("Controls the logo and the lookout panel design.");profileForm->addRow("Appearance",logoTheme);connect(logoTheme,&QComboBox::currentIndexChanged,this,[this](int mode){settings_.setValue("logoTheme",mode);settings_.sync();updateBranding(true);refreshPanel();});
 
- connect(appearance,&QComboBox::currentIndexChanged,this,[this,logoTheme](int value){settings_.setValue("graphAppearance",value);logoTheme->setEnabled(value!=0);settings_.sync();updateBranding();refreshPanel();});
+ connect(appearance,&QComboBox::currentIndexChanged,this,[this,logoTheme](int value){
+  settings_.setValue("chartDetail",settings_.value("chartDetail",settings_.value("panelDesign").toString()=="minimal"?1:settings_.value("obsDetail",0).toInt()));
+  settings_.setValue("panelDesign",LookoutVisuals::themeIds().value(value,"obs"));
+  logoTheme->setEnabled(value!=0);settings_.sync();updateBranding();refreshPanel();
+ });
  auto *layout=displayLayout;
  auto option=[&](const char *key,const QString &label,bool initial){
   auto *check=new QCheckBox(label);check->setObjectName(key);check->setChecked(QString(key)=="showThumbnail"?thumbnailEnabled():settings_.value(key,initial).toBool());layout->addWidget(check);
@@ -1104,30 +1285,29 @@ void LookoutDock::openSettings(){
  layout->addStretch();layout=styleLayout;
  auto *backgroundForm=new QFormLayout;layout->addLayout(backgroundForm);auto *opacity=new QSpinBox;opacity->setObjectName("backgroundOpacity");opacity->setRange(0,100);opacity->setSuffix(" %");opacity->setValue(settings_.value("backgroundOpacity",100).toInt());backgroundForm->addRow("Card opacity",opacity);
  connect(opacity,&QSpinBox::valueChanged,this,[this](int value){settings_.setValue("backgroundOpacity",value);settings_.sync();applyPanelAppearance();});
- auto *blur=new QSpinBox;
- blur->setObjectName("blurAmount");blur->setRange(0,100);blur->setSuffix(" %");
- blur->setValue(settings_.value("blurAmount",0).toInt());backgroundForm->addRow("Blur amount",blur);
- connect(blur,&QSpinBox::valueChanged,this,[this](int value){settings_.setValue("blurAmount",value);settings_.sync();refreshPanel();});
- auto *blurStatus=new QLabel;blurStatus->setObjectName("blurStatus");blurStatus->setWordWrap(true);blurStatus->hide();layout->addWidget(blurStatus);
-
- option("glowEnabled","Pulsing alert glow",false);
- auto *glowColors=new QFormLayout;layout->addLayout(glowColors);
- auto colorControl=[&](const char *key,const QString &label,const QString &initial,double risk,const QString &previewName){
+ auto *alertColors=new QFormLayout;
+ layout->addLayout(alertColors);
+ auto colorControl=[&](const char *key,const QString &label,double risk){
   auto *row=new QHBoxLayout;
-  auto *button=new QPushButton(settings_.value(key,initial).toString());button->setObjectName(key);row->addWidget(button,1);
-  auto *preview=new QPushButton("Preview");preview->setObjectName(previewName);row->addWidget(preview);glowColors->addRow(label,row);
-  connect(preview,&QPushButton::clicked,this,[this,risk]{previewGlow(risk);});
-  connect(button,&QPushButton::clicked,this,[=]{const QColor selected=QColorDialog::getColor(QColor(settings_.value(key,initial).toString()),d,label);if(!selected.isValid())return;settings_.setValue(key,selected.name());settings_.sync();button->setText(selected.name());updateStats();updateGlow();});
+  auto *button=new QPushButton(warningColor(risk).name());
+  button->setObjectName(key);
+  row->addWidget(button,1);
+  auto *preview=new QPushButton("Preview");
+  preview->setObjectName(risk>=1?"previewCriticalColor":"previewWarningColor");
+  row->addWidget(preview);
+  alertColors->addRow(label,row);
+  connect(preview,&QPushButton::clicked,this,[this,risk]{previewAlertColor(risk);});
+  connect(button,&QPushButton::clicked,this,[=]{
+   const QColor selected=QColorDialog::getColor(warningColor(risk),d,label);
+   if(!selected.isValid())return;
+   settings_.setValue(key,selected.name());
+   settings_.sync();
+   button->setText(selected.name());
+   refreshPanel();
+  });
  };
- colorControl("glowWarningColor","Storage warning","#ffd43b",0,"previewWarningGlow");colorControl("glowCriticalColor","Critical alert","#ff3b4d",1,"previewCriticalGlow");
- auto *glowTuning=new QFormLayout;layout->addLayout(glowTuning);
- auto tuning=[&](const char *key,const QString &label,int initial,int minimum,int maximum,const QString &suffix){
-  auto *spin=new QSpinBox;spin->setObjectName(key);spin->setRange(minimum,maximum);spin->setSuffix(suffix);spin->setValue(settings_.value(key,initial).toInt());glowTuning->addRow(label,spin);
-  connect(spin,&QSpinBox::valueChanged,this,[=](int value){settings_.setValue(key,value);settings_.sync();updateGlow();});
- };
- tuning("glowIntensity","Glow intensity",100,0,200," %");tuning("glowSpread","Glow spread",24,4,64," px");
- auto *speed=new QDoubleSpinBox;speed->setObjectName("glowSpeed");speed->setRange(0.25,2);speed->setSingleStep(0.1);speed->setDecimals(2);speed->setSuffix(" x");speed->setValue(settings_.value("glowSpeed",1).toDouble());glowTuning->addRow("Pulse speed",speed);
- connect(speed,&QDoubleSpinBox::valueChanged,this,[this](double value){settings_.setValue("glowSpeed",value);settings_.sync();updateGlow();});
+ colorControl("alertWarningColor","Warning color",0);
+ colorControl("alertCriticalColor","Critical alert color",1);
  layout->addStretch();layout=positionLayout;
  auto *scaleRow=new QHBoxLayout;layout->addLayout(scaleRow);const QStringList scales={"Small","Normal","Large","Extra large"};for(int preset=0;preset<4;++preset){auto *button=new QPushButton(scales[preset]);button->setObjectName(QString("sizePreset%1").arg(preset));button->setCheckable(true);button->setChecked(settings_.value("panelScale",1).toInt()==preset);scaleRow->addWidget(button,1);connect(button,&QPushButton::clicked,this,[this,preset]{applyScalePreset(preset);});}
  auto *customRow=new QHBoxLayout;layout->addLayout(customRow);auto *customButton=new QPushButton("Custom");customButton->setObjectName("sizePreset4");customButton->setCheckable(true);customButton->setChecked(settings_.value("panelScale",1).toInt()==4);customRow->addWidget(customButton);auto *customSize=new QSpinBox;customSize->setObjectName("customSizePercent");customSize->setRange(50,300);customSize->setSuffix(" %");customSize->setKeyboardTracking(false);customSize->setValue(settings_.value("customSizePercent",100).toInt());customSize->setToolTip("Manual panel scale, saved as your single Custom option.");customRow->addWidget(customSize,1);connect(customButton,&QPushButton::clicked,this,&LookoutDock::applyCustomSize);
@@ -1197,8 +1377,18 @@ void LookoutDock::openSettings(){
  auto *alertPreviews=new QGroupBox("Preview alerts");alertsLayout->addWidget(alertPreviews);auto *previewButtons=new QGridLayout(alertPreviews);
  const QStringList previewLabels={"Low storage","Storage unavailable","Encoder overload","Dropped frames","Disconnected stream","Storage full","Stream reconnected","Stream stopped with an error"};
  for(int i=0;i<previewLabels.size();++i){auto *button=new QPushButton(previewLabels[i]);button->setObjectName(QString("previewAlert%1").arg(i));previewButtons->addWidget(button,i/2,i%2);connect(button,&QPushButton::clicked,this,[this,i]{previewAlert(i);});}
- auto *stopPreview=new QPushButton("Stop preview");stopPreview->setObjectName("stopAlertPreview");previewButtons->addWidget(stopPreview,(previewLabels.size()+1)/2,0,1,2);connect(stopPreview,&QPushButton::clicked,this,[this]{glowPreviewUntil_=0;glowPreviewMetric_=-1;previewAlertTitle_.clear();previewAlertBody_.clear();applyMetricColors();refreshPanel();});alertsLayout->addStretch();
+ auto *stopPreview=new QPushButton("Stop preview");stopPreview->setObjectName("stopAlertPreview");previewButtons->addWidget(stopPreview,(previewLabels.size()+1)/2,0,1,2);connect(stopPreview,&QPushButton::clicked,this,[this]{alertPreviewUntil_=0;alertPreviewMetric_=-1;previewAlertTitle_.clear();previewAlertBody_.clear();applyMetricColors();refreshPanel();});alertsLayout->addStretch();
  auto *graphForm=new QFormLayout;graphsLayout->addLayout(graphForm);
+ auto *chartStyle=new QComboBox;chartStyle->setObjectName("chartLines");chartStyle->addItems(LookoutVisuals::chartStyleNames());
+ chartStyle->setCurrentIndex(LookoutVisuals::chartStyleIds().indexOf(LookoutVisuals::chartStyleId(settings_.value("chartLines").toString())));
+ graphForm->addRow("Chart style",chartStyle);
+ connect(chartStyle,&QComboBox::currentIndexChanged,this,[this](int index){
+  settings_.setValue("chartLines",LookoutVisuals::chartStyleIds().value(index,"area"));settings_.sync();refreshPanel();
+ });
+ auto *chartDetail=new QComboBox;chartDetail->setObjectName("chartDetail");chartDetail->addItems({"Full info","Minimal"});
+ chartDetail->setCurrentIndex(std::clamp(settings_.value("chartDetail",settings_.value("panelDesign").toString()=="minimal"?1:settings_.value("obsDetail",0).toInt()).toInt(),0,1));
+ graphForm->addRow("Chart detail",chartDetail);
+ connect(chartDetail,&QComboBox::currentIndexChanged,this,[this](int index){settings_.setValue("chartDetail",index);settings_.sync();refreshPanel();});
  auto *textStats=new QCheckBox;
  textStats->setObjectName("textStats");
  textStats->setChecked(textStatsEnabled());
@@ -1218,19 +1408,24 @@ void LookoutDock::openSettings(){
  connect(historyRange,&QComboBox::currentIndexChanged,this,[this,historyRange](int index){settings_.setValue("graphWindow",historyRange->itemData(index));settings_.sync();configureGraphs();refreshPanel();});
  auto *clearHistory=new QPushButton("Clear history");clearHistory->setObjectName("clearHistory");graphsLayout->addWidget(clearHistory);connect(clearHistory,&QPushButton::clicked,this,[this]{graphs_->clearHistory();bitrates_->clearHistory();replay_->clearHistory();for(auto *view:graphViews_)view->update();});graphsLayout->addStretch();
  auto *keyHelp=new QLabel("Click a field, then press the shortcut. OBS handles the global hotkeys; changes apply immediately.");keyHelp->setWordWrap(true);hotkeysLayout->addWidget(keyHelp);
- auto *keyForm=new QFormLayout;hotkeysLayout->addLayout(keyForm);
- const QStringList actions={"Show Panel (persistent)","Hide Panel (alerts override)","Disable Panel (also disables alerts)","Toggle Thumbnail","Toggle Stats","Toggle Show in Recordings/Stream","Cycle Position (Defaults)","Cycle Position (Presets)"};
+ auto *keyColumns=new QHBoxLayout;
+ auto *keyForm=new QFormLayout;
+ auto *extraKeys=new QFormLayout;
+ keyColumns->addLayout(keyForm,1);
+ keyColumns->addLayout(extraKeys,1);
+ hotkeysLayout->addLayout(keyColumns);
+ const auto actions=shortcutLabels();
  for(int i=0;i<HotkeyCount;++i){auto *row=new QHBoxLayout;
   auto *edit=new HotkeyEditor([this,i](obs_key_combination_t combination){setHotkeyBinding(i,combination);});edit->setObjectName(QString("hotkeyEditor%1").arg(i));row->addWidget(edit,1);
   auto *clear=new QPushButton("Clear");clear->setObjectName(QString("clearHotkey%1").arg(i));row->addWidget(clear);connect(clear,&QPushButton::clicked,this,[this,i]{setHotkeyBinding(i,{0,OBS_KEY_NONE});});
-  keyForm->addRow(actions[i],row);
+  (i<(HotkeyCount+1)/2?keyForm:extraKeys)->addRow(actions[i],row);
  }
  refreshHotkeyEditors();hotkeysLayout->addStretch();
  auto *identity=new QHBoxLayout;aboutLayout->addLayout(identity);auto *logo=new QLabel;logo->setObjectName("lookoutBadge");logo->setFixedSize(80,80);identity->addWidget(logo);auto *brandName=new QLabel("lookout");QFont brandFont("Georgia");brandFont.setPointSize(26);brandName->setFont(brandFont);identity->addWidget(brandName);identity->addStretch();
  auto *about=new QFormLayout;aboutLayout->addLayout(about);about->addRow("Version",new QLabel(QStringLiteral(LOOKOUT_VERSION)));about->addRow("Build",new QLabel(QStringLiteral(LOOKOUT_BUILD)));
  auto *releases=new QLabel("<a href=\"https://github.com/technicallyalex/lookout/releases\">GitHub Releases</a>");
  releases->setObjectName("githubReleases");releases->setOpenExternalLinks(true);
- about->addRow("Release Candidate 2",releases);aboutLayout->addStretch();
+ about->addRow("Downloads",releases);aboutLayout->addStretch();
  auto *buttons=new QDialogButtonBox(QDialogButtonBox::Close);root->addWidget(buttons);connect(buttons,&QDialogButtonBox::rejected,d,&QDialog::close);
  d->installEventFilter(this);
  // Size to the largest tab's actual content; retain scrolling only as a fallback
@@ -1247,7 +1442,7 @@ void LookoutDock::openSettings(){
 void LookoutDock::setEditMode(bool enabled){
  if(editMode_==enabled)return;
  editHidden_=false;editMode_=enabled;resizing_=false;badge_->setProperty("editTransforms",enabled);badge_->setCursor(enabled?Qt::SizeAllCursor:Qt::ArrowCursor);dragging_=false;transformTimer_.stop();
- if(!enabled){glowPreviewUntil_=0;glowPreviewMetric_=-1;previewAlertTitle_.clear();previewAlertBody_.clear();applyMetricColors();}
+ if(!enabled){alertPreviewUntil_=0;alertPreviewMetric_=-1;previewAlertTitle_.clear();previewAlertBody_.clear();applyMetricColors();}
  placing_=true;badge_->hide();badge_->setWindowFlag(Qt::WindowTransparentForInput,!enabled);placing_=false;
  refreshPanel();
 }
@@ -1255,7 +1450,7 @@ void LookoutDock::saveTransform(){
  if(!editMode_)return;
  if(independentLayout_){settings_.sync();refreshPanel();return;}
  if(auto *screen=QGuiApplication::screenAt(badge_->frameGeometry().center()))settings_.setValue("monitor",QGuiApplication::screens().indexOf(screen));
- settings_.setValue("customPosition",true);const int halo=overlayPadding();settings_.setValue("positionX",badge_->x()+halo);settings_.setValue("positionY",badge_->y()+halo);settings_.sync();syncGeometryControls();refreshPanel();
+ settings_.setValue("customPosition",true);settings_.setValue("positionX",badge_->x());settings_.setValue("positionY",badge_->y());settings_.sync();syncGeometryControls();refreshPanel();
 }
 void LookoutDock::defaultPosition(){transformTimer_.stop();dragging_=false;settings_.setValue("customPosition",false);settings_.remove("cardPositions");settings_.sync();refreshPanel();}
 void LookoutDock::savePreset(const QString &name){
@@ -1287,17 +1482,43 @@ bool LookoutDock::loadPreset(const QString &name){
 QMap<QString,QRectF> LookoutDock::visibleCardRects() const {
  const QPoint origin=badge_->mapToGlobal(QPoint());
  QMap<QString,QRectF> result;for(const auto &entry:{qMakePair(QString("thumbnail"),previewCard_),qMakePair(QString("alert"),static_cast<QWidget*>(badgeText_)),qMakePair(QString("stats"),stats_),qMakePair(QString("bitrate"),static_cast<QWidget*>(bitrates_)),qMakePair(QString("replay"),static_cast<QWidget*>(replay_)),qMakePair(QString("active-icons"),static_cast<QWidget*>(activeIcons_))})if(entry.second->isVisibleTo(badge_))result[entry.first]=QRectF(origin+entry.second->mapTo(badge_,QPoint()),entry.second->size());
+ if(compactStats_->isVisibleTo(badge_))
+  result["stats"]=QRectF(origin+compactStats_->mapTo(badge_,QPoint()),compactStats_->size());
+ if(performance_->isVisibleTo(badge_))
+  result["performance"]=QRectF(origin+performance_->mapTo(badge_,QPoint()),performance_->size());
+ if(audioLevels_->isVisibleTo(badge_))
+  result["audio-levels"]=QRectF(origin+audioLevels_->mapTo(badge_,QPoint()),audioLevels_->size());
  for(int metric=0;metric<HistoryGraphs::Count;++metric){auto *view=separateGraphCards()?graphViews_[metric]:graphs_;if(view->isVisibleTo(badge_)){const auto rect=view->metricRect(metric);if(!rect.isEmpty())result[HistoryGraphs::metrics[metric].card]=rect.translated(origin+view->mapTo(badge_,QPoint()));}}
  return result;
 }
+void LookoutDock::prepareDockChrome(){
+ if(dockStatus_)return;
+ dockStatus_=new QLabel("Starting",this);
+ dockStatus_->setProperty("overlayState","Starting");
+ dockStatus_->setObjectName("lookoutDockStatus");
+ dockStatus_->setAlignment(Qt::AlignCenter);
+ dockStatus_->show();
+ iconsInitialized_=false;
+ updateIcons();
+ layoutDockActions();
+}
 void LookoutDock::enableQuickRenderer(const QString &executable){
- if(quick_)return;badge_->hide();badge_->setProperty("quickModel",true);quick_=new QuickPanelBridge(this,executable);updateBranding();refreshPanel();
+ if(quick_)return;
+ // Register the dock in post-load, but wait until OBS has initialized its
+ // frontend and the other plugins before starting the renderer and its hooks.
+ if(!ready_){
+  pendingQuickExecutable_=executable;
+  return;
+ }
+ prepareDockChrome();
+ badge_->hide();badge_->setProperty("quickModel",true);quick_=new QuickPanelBridge(this,executable);updateBranding();refreshPanel();
+ blog(LOG_INFO,"[lookout] Overlay renderer initialized after OBS finished loading");
 }
 void LookoutDock::presentPanel(){
  if(!quick_){showProtected(badge_);return;}
  quickVisible_=ready_;quick_->publish();
 }
-void LookoutDock::hidePanel(){quickVisible_=false;badge_->hide();if(quick_)quick_->publish();}
+void LookoutDock::hidePanel(){quickVisible_=false;audioLevels_->selectSources({});audioLevels_->hide();setPanelWarning({});badge_->hide();if(quick_)quick_->publish();}
 
 double LookoutDock::panelScale() const {
  const int preset=settings_.value("panelScale",1).toInt();
@@ -1305,31 +1526,36 @@ double LookoutDock::panelScale() const {
  auto *screen=QGuiApplication::screens().value(settings_.value("monitor",0).toInt(),QGuiApplication::primaryScreen());const QSize available=screen?screen->availableGeometry().size():QSize(1920,1080);const double requested=custom?std::clamp(settings_.value("customScale",1).toDouble(),.45,3.0):LookoutLayout::presetScale(preset,available);
  const bool thumbnail=thumbnailDisplayed();
  if(iconStripMode() || (custom && !thumbnail))return requested;
+ if(panelPresentation()!=PanelPresentation::Full)return requested;
  const double line=QFontMetricsF(font()).height();
  double units=0;int count=0,fixedThumbnail=0;
  if(thumbnail){
-  if(custom)fixedThumbnail=std::min(std::clamp(settings_.value("thumbnailWidth",320).toInt(),80,800)*9/16+16,available.height()/3);
-  else units+=187;
+  const int videoWidth=settings_.value("independentCards",false).toBool()
+   ? std::clamp(settings_.value("thumbnailWidth",320).toInt(),80,800)
+   : groupedThumbnailWidth(available);
+  fixedThumbnail=std::min(videoWidth*9/16+16,available.height()/3);
   ++count;
  }
  if(metricsVisible_){
-  int rows=0;
-  for(int i=0;i<StatCount;++i)rows+=hasReading(i);
-  if(textStatsEnabled() && rows){units+=rows*(line+2)+16;++count;}
+  int sessionRows=0,performanceRows=0;
+  for(int i=0;i<StatCount;++i)if(hasReading(i))++(isPerformanceStat(i)?performanceRows:sessionRows);
+  if(textStatsEnabled())for(int rows:{sessionRows,performanceRows})if(rows){units+=rows*(line+2)+16;++count;}
   if(iconVisibility()!=VisibilityOff){units+=40;++count;}
   auto addGraph=[&](const QString &id,double mini,double full){
    const auto mode=visibleGraphMode(id);
    if(mode!=GraphOff){units+=mode==GraphMini?mini:full;++count;}
   };
   addGraph("bitrate",56,150);addGraph("replay",48,140);
-  const bool slate=!quick_ && settings_.value("graphAppearance",1).toInt()==7;
-  for(const auto &metric:HistoryGraphs::metrics)addGraph(metric.id,48,90+std::max(18.0,line+2)*(slate?3:2));
+  for(const auto &metric:HistoryGraphs::metrics)addGraph(metric.id,48,90+std::max(18.0,line+2)*2);
  }
  if(alertActive_ || !previewAlertTitle_.isEmpty()){units+=100;++count;}
  const double height=available.height()-2*settings_.value("offsetY",24).toInt()-16-fixedThumbnail-std::max(0,count-1)*settings_.value("cardSpacing",8).toInt();return std::clamp(units>0?std::min(requested,height/units):requested,0.45,3.0);
 }
 void LookoutDock::applyScalePreset(int preset){
- auto *screen=QGuiApplication::screens().value(settings_.value("monitor",0).toInt(),QGuiApplication::primaryScreen());const QSize available=screen?screen->availableGeometry().size():QSize(1920,1080);settings_.remove("cardWidths");settings_.setValue("panelScale",preset);const int width=int(std::round(320*panelScale()));settings_.setValue("panelWidth",width+16);settings_.setValue("thumbnailWidth",std::max(80,width-16));settings_.sync();syncGeometryControls();refreshPanel();
+ settings_.remove("cardWidths");
+ settings_.setValue("panelScale",preset);
+ refreshPanel();
+ settings_.sync();
 }
 void LookoutDock::applyCustomSize(){
  settings_.remove("cardWidths");settings_.setValue("panelScale",4);settings_.setValue("panelWidth",settings_.value("customPanelWidth",336));settings_.setValue("thumbnailWidth",settings_.value("customThumbnailWidth",304));settings_.sync();syncGeometryControls();refreshPanel();
@@ -1338,7 +1564,7 @@ void LookoutDock::rememberCustomSize(){
  const double scale=settings_.value("panelScale",1).toInt()==4?settings_.value("customScale",1).toDouble():panelScale();settings_.setValue("customScale",scale);settings_.setValue("panelScale",4);settings_.setValue("customPanelWidth",settings_.value("panelWidth",336));settings_.setValue("customThumbnailWidth",settings_.value("thumbnailWidth",304));settings_.setValue("customSizePercent",std::clamp(int(std::round(scale*100)),45,300));
 }
 QStringList LookoutDock::panelOrder() const {
- QStringList defaults{"thumbnail","alert","stats","active-icons","bitrate","replay"};
+ QStringList defaults{"thumbnail","alert","stats","active-icons","audio-levels","bitrate","replay","performance"};
  for(const auto &metric:HistoryGraphs::metrics)defaults.append(metric.card);
  if(settings_.value("thumbnailPosition",0).toInt()==1)defaults.move(0,defaults.size()-1);
  QStringList order;
@@ -1398,18 +1624,21 @@ void LookoutDock::placeOrdered(){
  placing_=true;
  badge_->ensurePolished();
  const QRect available=screen->availableGeometry();
- const int spacing=panelLayout_->spacing(),halo=overlayPadding();
+ const int spacing=panelLayout_->spacing();
  const int position=settings_.value("thumbnailPosition",0).toInt();
  const auto widgets=movableCards();
  const bool showThumbnail=widgets.contains("thumbnail");
  const bool showMetrics=widgets.size()>(showThumbnail?1:0);
  int panelWidth=std::clamp(settings_.value("panelWidth",520).toInt(),128,960);
  if(iconStripMode() && badgeText_->isHidden())panelWidth=std::max(32,activeIcons_->maximumWidth()+16);
+ if(!compactStats_->isHidden())panelWidth=panelPresentation()==PanelPresentation::Icons
+  ?compactStats_->sizeHint().width()+16:std::max(panelWidth,compactStats_->sizeHint().width()+16);
  const auto widths=LookoutLayout::groupedWidths(available.width(),panelWidth,
-  std::clamp(settings_.value("thumbnailWidth",320).toInt(),80,800),spacing,
-  position==2 || position==3,showMetrics,showThumbnail,!iconStripMode());
+  groupedThumbnailWidth(available.size()),spacing,
+  position==2 || position==3,showMetrics,showThumbnail,false);
  layoutStats(widths.metrics);
  statsLayout_->invalidate();stats_->updateGeometry();
+ performanceLayout_->invalidate();performance_->updateGeometry();
  if(showThumbnail)layoutThumbnail(widths.thumbnail+16,widths.thumbnail);
  QMap<QString,QRect> rectangles;
  int y=0;
@@ -1417,9 +1646,9 @@ void LookoutDock::placeOrdered(){
   auto *widget=widgets.value(id);
   if(!widget || (id=="thumbnail" && widths.alongside))continue;
   widget->ensurePolished();
-  const int width=id=="thumbnail"?widget->width():
-   id=="active-icons"?std::min(widths.metrics,activeIcons_->maximumWidth()):widths.metrics;
-  const int height=id=="thumbnail"?widget->height():id=="stats"?statsLayout_->sizeHint().height():widget->heightForWidth(width);
+  const int width=id=="thumbnail"?widget->width():std::min(widths.metrics,widget->maximumWidth());
+  const int height=id=="thumbnail"?widget->height():widget->layout()?widget->layout()->sizeHint().height():
+   std::max(widget->minimumHeight(),widget->heightForWidth(width));
   rectangles[id]=QRect(0,y,width,std::max(16,height));
   y+=rectangles[id].height()+spacing;
  }
@@ -1431,9 +1660,9 @@ void LookoutDock::placeOrdered(){
   int x=corner%2?contentWidth-it->width():0;
   if(widths.alongside)x=it.key()=="thumbnail"?(position==2?0:widths.metrics+spacing):
    (position==2?previewCard_->width()+spacing:0)+(corner%2?widths.metrics-it->width():0);
-  it->moveLeft(x+8+halo);it->translate(0,8+halo);
+  it->moveLeft(x+8);it->translate(0,8);
  }
- const QSize size(widths.window+2*halo,contentHeight+16+2*halo);
+ const QSize size(widths.window,contentHeight+16);
  const int insetX=std::max(0,settings_.value("offsetX",24).toInt());
  const int insetY=std::max(0,settings_.value("offsetY",24).toInt());
  const int right=std::max(available.left(),available.right()-widths.window+1);
@@ -1442,8 +1671,8 @@ void LookoutDock::placeOrdered(){
  const int top=corner<2?available.top()+insetY:bottom-insetY;
  const bool custom=settings_.value("customPosition",false).toBool();
  badge_->setMinimumSize(1,1);badge_->setMaximumSize(QWIDGETSIZE_MAX,QWIDGETSIZE_MAX);
- badge_->setGeometry(QRect(QPoint(std::clamp(custom?settings_.value("positionX",x).toInt():x,available.left(),right)-halo,
-  std::clamp(custom?settings_.value("positionY",top).toInt():top,available.top(),bottom)-halo),size));
+ badge_->setGeometry(QRect(QPoint(std::clamp(custom?settings_.value("positionX",x).toInt():x,available.left(),right),
+  std::clamp(custom?settings_.value("positionY",top).toInt():top,available.top(),bottom)),size));
  information_->setMinimumSize(0,0);information_->setMaximumSize(QWIDGETSIZE_MAX,QWIDGETSIZE_MAX);
  information_->setGeometry(badge_->rect());
  for(auto it=rectangles.cbegin();it!=rectangles.cend();++it){
@@ -1454,6 +1683,9 @@ void LookoutDock::placeOrdered(){
 }
 QMap<QString,QWidget*> LookoutDock::movableCards() const {
  QMap<QString,QWidget*> result;for(const auto &entry:{qMakePair(QString("thumbnail"),previewCard_),qMakePair(QString("alert"),static_cast<QWidget*>(badgeText_)),qMakePair(QString("stats"),stats_),qMakePair(QString("bitrate"),static_cast<QWidget*>(bitrates_)),qMakePair(QString("replay"),static_cast<QWidget*>(replay_)),qMakePair(QString("active-icons"),static_cast<QWidget*>(activeIcons_))})if(!entry.second->isHidden())result.insert(entry.first,entry.second);
+ if(!audioLevels_->isHidden())result.insert("audio-levels",audioLevels_);
+ if(!compactStats_->isHidden())result.insert("stats",compactStats_);
+ if(!performance_->isHidden())result.insert("performance",performance_);
  if(separateGraphCards()){for(int i=0;i<HistoryGraphs::Count;++i)if(!graphViews_[i]->isHidden())result.insert(HistoryGraphs::metrics[i].card,graphViews_[i]);}else if(!graphs_->isHidden())result.insert("graphs",graphs_);
  return result;
 }
@@ -1475,45 +1707,30 @@ void LookoutDock::placeIndependent(){
   return std::clamp(widths.value(id,fallback).toInt(),std::min(96,available.width()),available.width());
  };
  layoutStats(cardWidth("stats",width));
- const int thumbWidth=std::max(1,cardWidth("thumbnail",std::min(width,std::clamp(settings_.value("thumbnailWidth",320).toInt(),80,800)+16))-16);
+ const int thumbnailDefault=std::min(available.width()-2*insetX,
+  std::clamp(settings_.value("thumbnailWidth",320).toInt(),80,800)+16);
+ const int thumbWidth=std::max(1,cardWidth("thumbnail",thumbnailDefault)-16);
  layoutThumbnail(thumbWidth+16,thumbWidth);
  const auto widgets=movableCards();QMap<QString,QSize> sizes;int total=0;
  const QStringList order=panelOrder();
  for(const auto &id:order)if(auto *widget=widgets.value(id)){
-  const int w=widget==activeIcons_?std::min(cardWidth(id,width),activeIcons_->maximumWidth()):cardWidth(id,width);
-  const int height=widget==previewCard_?previewCard_->height():widget==stats_?statsLayout_->sizeHint().height():widget->heightForWidth(w);
+  const int fallback=widget==compactStats_?std::max(width,widget->sizeHint().width()):width;
+  const int w=std::min(cardWidth(id,fallback),widget->maximumWidth());
+  const int height=widget==previewCard_?previewCard_->height():widget->layout()?widget->layout()->sizeHint().height():
+   std::max(widget->minimumHeight(),widget->heightForWidth(w));
   sizes[id]=QSize(widget==previewCard_?previewCard_->width():w,std::max(16,height));
   total+=sizes[id].height()+spacing;
  }
  const int corner=settings_.value("corner",1).toInt();int y=corner<2?available.top()+insetY:std::max(available.top(),available.bottom()-total+spacing-insetY+1);const auto positions=settings_.value("cardPositions").toMap();QRect bounds;cardGeometry_.clear();
  for(const auto &id:order)if(sizes.contains(id)){const int x=corner%2?available.right()-sizes[id].width()-insetX+1:available.left()+insetX;QPoint origin(x,y);if(positions.contains(id)){const QPointF saved=positions.value(id).toPointF();origin=available.topLeft()+QPoint(std::round(saved.x()*available.width()),std::round(saved.y()*available.height()));}origin.setX(std::clamp(origin.x(),available.left(),std::max(available.left(),available.right()-sizes[id].width()+1)));origin.setY(std::clamp(origin.y(),available.top(),std::max(available.top(),available.bottom()-sizes[id].height()+1)));QVector<QRect> occupied;for(const auto &r:cardGeometry_)occupied<<r;origin=LookoutLayout::snapPosition(QRect(origin,sizes[id]),occupied,available,spacing,0,settings_.value("snapCards",true).toBool(),settings_.value("snapScreen",true).toBool(),QMargins(insetX,insetY,insetX,insetY));const QRect card(origin,sizes[id]);cardGeometry_[id]=card;bounds=bounds.isNull()?card:bounds.united(card);y+=sizes[id].height()+spacing;}
- if(bounds.isNull()){placing_=false;return;}const int halo=overlayPadding();bounds.adjust(-8-halo,-8-halo,8+halo,8+halo);badge_->setMinimumSize(1,1);badge_->setMaximumSize(QWIDGETSIZE_MAX,QWIDGETSIZE_MAX);badge_->setGeometry(bounds);
+ if(bounds.isNull()){placing_=false;return;}bounds.adjust(-8,-8,8,8);badge_->setMinimumSize(1,1);badge_->setMaximumSize(QWIDGETSIZE_MAX,QWIDGETSIZE_MAX);badge_->setGeometry(bounds);
  information_->setGeometry(badge_->rect());
  for(auto it=cardGeometry_.cbegin();it!=cardGeometry_.cend();++it){auto *widget=widgets.value(it.key());widget->setGeometry(QRect(it.value().topLeft()-bounds.topLeft(),it.value().size()));if(widget->layout())widget->layout()->setGeometry(widget->rect());}
  static_cast<NotificationPanel*>(badge_)->updateCards();placing_=false;
 }
-QVector<QRectF> LookoutDock::glowTargets() const {
- QVector<QRectF> result;const bool preview=glowPreviewUntil_>glowClock_.elapsed();bool statsAdded=false,iconsAdded=false;
- const auto iconRoles=activeIcons_->isVisibleTo(badge_)?activeIcons_->roles():QStringList{};
- bool thumbnailAffected=false;
- for(int metric=0;metric<3;++metric){const int stat=1+2*metric;if(preview?glowPreviewMetric_!=stat:metricRisk(stat)<0)continue;
-  const QString role=statDefinitions_[stat].id;
-  if(!iconsAdded && (iconRoles.contains(role) || iconRoles.contains("alert:"+role))){
-   result<<QRectF(activeIcons_->mapTo(badge_,QPoint()),activeIcons_->size());iconsAdded=true;
-  }
-  if(stats_->isVisibleTo(badge_) && hasReading(stat) && !statsAdded){result<<QRectF(stats_->mapTo(badge_,QPoint()),stats_->size());statsAdded=true;}
-  HistoryGraphs *view=separateGraphCards()?graphViews_[metric]:graphs_;if(view->isVisibleTo(badge_)){const QRectF card=view->metricRect(metric);if(!card.isEmpty())result<<card.translated(view->mapTo(badge_,QPoint()));}
-  thumbnailAffected|=alertIcon_->property("alertRole").toString()==role;
- }
- if(result.isEmpty() && thumbnailAffected && !thumbnailAlertPreview_.isActive() && alertIcon_->isVisibleTo(badge_))
-  result<<QRectF(previewCard_->mapTo(badge_,QPoint()),previewCard_->size());
- return result;
-}
 bool LookoutDock::eventFilter(QObject *watched,QEvent *event){
  if(event->type()==QEvent::LayoutRequest && !placing_)cardLayoutTimer_.start();
 
- if(watched==badge_ && event->type()==QEvent::Hide){badge_->setProperty("glowActive",false);glow_->hide();glowTimer_.stop();}
- if(watched==badge_ && (event->type()==QEvent::Move || event->type()==QEvent::Resize) && glow_->isVisible())updateGlow();
  if(dialog_ && watched==dialog_ && event->type()==QEvent::Hide)setEditMode(false);
  if(dialog_ && watched==dialog_ && event->type()==QEvent::Show)setEditMode(true);
  if(watched==badge_ && event->type()==QEvent::WinIdChange)QTimer::singleShot(0,this,[this]{if(ready_)refreshPanel();});
@@ -1544,19 +1761,19 @@ bool LookoutDock::eventFilter(QObject *watched,QEvent *event){
      placeIndependent();
      return true;
     }
-    const int span=dragCardStart_.right()-windowOrigin_.x()-overlayPadding()+1;
+    const int span=dragCardStart_.right()-windowOrigin_.x()+1;
     const double ratio=std::clamp(1+double(delta.x())/std::max(1,span),.25,4.0);
     settings_.setValue("panelScale",4);
     settings_.setValue("customScale",std::clamp(resizeScaleStart_*ratio,.45,3.0));
     settings_.setValue("panelWidth",std::clamp(qRound(resizePanelStart_.width()*ratio),128,960));
     settings_.setValue("thumbnailWidth",std::clamp(qRound(resizeThumbnailStart_*ratio),80,800));
     settings_.setValue("customPosition",true);
-    settings_.setValue("positionX",windowOrigin_.x()+overlayPadding());
-    settings_.setValue("positionY",windowOrigin_.y()+overlayPadding());
+    settings_.setValue("positionX",windowOrigin_.x());
+    settings_.setValue("positionY",windowOrigin_.y());
     rememberCustomSize();applyPanelAppearance();configureGraphs();updateStats();place(badge_,"");syncGeometryControls();return true;
    }
    if(independentLayout_){auto *screen=QGuiApplication::screens().value(settings_.value("monitor",0).toInt(),QGuiApplication::primaryScreen());if(!screen)return true;QVector<QRect> others;for(auto it=cardGeometry_.cbegin();it!=cardGeometry_.cend();++it)if(it.key()!=dragCard_)others<<it.value();const QRect available=screen->availableGeometry();const QPoint origin=LookoutLayout::snapPosition(QRect(dragCardStart_.topLeft()+delta,dragCardStart_.size()),others,available,settings_.value("cardSpacing",8).toInt(),settings_.value("snapDistance",12).toInt(),settings_.value("snapCards",true).toBool(),settings_.value("snapScreen",true).toBool(),QMargins(settings_.value("offsetX",24).toInt(),settings_.value("offsetY",24).toInt(),settings_.value("offsetX",24).toInt(),settings_.value("offsetY",24).toInt()));auto positions=settings_.value("cardPositions").toMap();positions[dragCard_]=QPointF(double(origin.x()-available.left())/available.width(),double(origin.y()-available.top())/available.height());settings_.setValue("cardPositions",positions);placeIndependent();}
-   else badge_->move(windowOrigin_+delta);updateGlow();return true;}
+   else badge_->move(windowOrigin_+delta);return true;}
   if(event->type()==QEvent::MouseButtonRelease && dragging_){if(target && !quick_)target->releaseMouse();dragging_=false;resizing_=false;badge_->setCursor(Qt::SizeAllCursor);dragCard_.clear();if(transformChanged_)saveTransform();return true;}
  }
  return QWidget::eventFilter(watched,event);
@@ -1590,12 +1807,16 @@ double LookoutDock::metricRisk(int index) const {
  return ratio>=1?1:-1;
 }
 QColor LookoutDock::warningColor(double risk) const {
- QColor yellow(settings_.value("glowWarningColor","#ffd43b").toString()),red(settings_.value("glowCriticalColor","#ff3b4d").toString());
- if(!yellow.isValid())yellow=QColor("#ffd43b");if(!red.isValid())red=QColor("#ff3b4d");risk=std::clamp(risk,0.0,1.0);
- return risk>=1?red:yellow;
+ const bool critical=risk>=1;
+ if(quick_)return quick_->panelPalette().color(critical?QPalette::LinkVisited:QPalette::Link);
+ const QColor custom(settings_.value(critical?"alertCriticalColor":"alertWarningColor").toString());
+ if(custom.isValid())return custom;
+ const auto theme=LookoutVisuals::themeId(settings_.value("panelDesign").toString(),settings_.value("graphAppearance",0).toInt());
+ return LookoutVisuals::overlayTheme(theme,darkLogo()).color(critical?QPalette::LinkVisited:QPalette::Link);
 }
 QColor LookoutDock::alertColor(const QString &title,bool critical) const {
- return title=="Stream reconnected"?badge_->palette().color(QPalette::WindowText):warningColor(critical?1:0);
+ return title=="Stream reconnected" || title=="Session update"
+  ?badge_->palette().color(QPalette::WindowText):warningColor(critical?1:0);
 }
 void LookoutDock::resetAlertRule(const QString &key){
  if(key=="storage")updateStorageAlert();
@@ -1608,10 +1829,8 @@ void LookoutDock::resetAlertRule(const QString &key){
    clearAlert(title);
  }else if(key=="lifecycle")sessionNotice_=false;
 }
-void LookoutDock::previewGlow(double risk){
- previewAlertTitle_.clear();previewAlertBody_.clear();
- glowPreviewRisk_=std::clamp(risk,0.0,1.0);glowPreviewMetric_=risk<1?1:1+2*QRandomGenerator::global()->bounded(3);
- glowPreviewUntil_=glowClock_.elapsed()+10000;glowPhase_=3.141592654;glowLastFrame_=glowClock_.elapsed();refreshPanel();
+void LookoutDock::previewAlertColor(double risk){
+ previewAlert(risk>=1?5:0);
 }
 void LookoutDock::previewAlert(int type){
  const QStringList titles={"Storage running low","Recording storage unavailable","Encoder overload",
@@ -1630,53 +1849,49 @@ void LookoutDock::previewAlert(int type){
   "The streaming server closed the connection."
  };
  previewAlertTitle_=titles[type];previewAlertBody_=bodies[type];
- glowPreviewMetric_=type==6?-1:type<2 || type==5?StorageStat:type==2?EncoderStat:NetworkStat;
- glowPreviewRisk_=type==6?-1:type==0?0:1;
- glowPreviewUntil_=glowClock_.elapsed()+10000;glowPhase_=3.141592654;
- glowLastFrame_=glowClock_.elapsed();refreshPanel();
+ alertPreviewMetric_=type==6?-1:type<2 || type==5?StorageStat:type==2?EncoderStat:NetworkStat;
+ alertPreviewRisk_=type==6?-1:type==0?0:1;
+ alertPreviewUntil_=alertPreviewClock_.elapsed()+10000;
+ alertPreviewTimer_.start(10000);refreshPanel();
 }
-void LookoutDock::applyMetricColors(double pulse){
- const bool preview=glowPreviewUntil_>glowClock_.elapsed();
- if(pulse<0)pulse=0.08+0.92*(0.5-0.5*std::cos(glowPhase_));
+void LookoutDock::applyMetricColors(){
+ const bool preview=alertPreviewUntil_>alertPreviewClock_.elapsed();
  for(int i=0;i<StatCount;++i){
   const double risk=metricRisk(i);QString style=risk<0?QString():"color:"+warningColor(risk).name()+";";
-  if(preview && i==glowPreviewMetric_){
-   const QColor base=stats_->palette().color(QPalette::WindowText),color=warningColor(glowPreviewRisk_);
-   const double mix=std::clamp(pulse,0.0,1.0);
-   const QColor flash=QColor::fromRgbF(base.redF()*(1-mix)+color.redF()*mix,base.greenF()*(1-mix)+color.greenF()*mix,base.blueF()*(1-mix)+color.blueF()*mix);
-   style="color:"+flash.name()+";";
-  }
+  if(preview && i==alertPreviewMetric_)style="color:"+warningColor(alertPreviewRisk_).name()+";";
   if(i==1 || i==3 || i==5){const QString key=QString("metricColor%1").arg((i-1)/2);const QColor color=style.isEmpty()?QColor():QColor(style.mid(6,7));if(graphs_->property(key.toUtf8().constData()).value<QColor>()!=color){graphs_->setProperty(key.toUtf8().constData(),color);if(graphs_->isVisible())graphs_->update();for(auto *view:graphViews_){view->setProperty(key.toUtf8().constData(),color);if(view->isVisible())view->update();}}}
   statIcons_[i]->setToolTip(QString::fromUtf8(statDefinitions_[i].label.full)+": "+statValues_[i]->text());
   if(statValues_[i]->styleSheet()!=style)statValues_[i]->setStyleSheet(style);
   if(statNames_[i]->styleSheet()!=style)statNames_[i]->setStyleSheet(style);
  }
 }
-void LookoutDock::updateGlow(){
- const qint64 now=glowClock_.elapsed();
- if(glowPreviewUntil_ && now>=glowPreviewUntil_){glowPreviewUntil_=0;glowPreviewMetric_=-1;previewAlertTitle_.clear();previewAlertBody_.clear();applyMetricColors();refreshPanel();return;}
- const bool preview=glowPreviewUntil_>now;
- if(!ready_ || (!badge_->isVisible() && !quickVisible_) || (quick_ && quick_->overlayBlocked()) || (!preview && !settings_.value("glowEnabled",false).toBool())){badge_->setProperty("glowActive",false);glow_->hide();glowTimer_.stop();glowLastFrame_=now;return;}
- double risk=preview?glowPreviewRisk_:glowRisk();
- if(risk<0){badge_->setProperty("glowActive",false);glow_->hide();glowTimer_.stop();glowLastFrame_=now;return;}
- const auto targets=glowTargets();if(targets.isEmpty()){badge_->setProperty("glowActive",false);glow_->hide();glowTimer_.stop();glowLastFrame_=now;return;}
- const double period=glowPeriod(risk);
- glowPhase_+=std::max<qint64>(0,std::min<qint64>(100,now-glowLastFrame_))*6.283185307/period;glowLastFrame_=now;
- QRectF targetBounds;for(const auto &target:targets)targetBounds=targetBounds.isNull()?target:targetBounds.united(target);const QRect anchor=targetBounds.toAlignedRect();glow_->setGeometry(QRect(anchor.topLeft(),anchor.size()).adjusted(-glowPadding(),-glowPadding(),glowPadding(),glowPadding()));QVector<QRectF> localTargets;for(const auto &target:targets)localTargets<<target.translated(-anchor.topLeft());
- const double pulse=0.08+0.92*(0.5-0.5*std::cos(glowPhase_));
- static_cast<GlowOutline*>(glow_)->frame(warningColor(risk),pulse,std::clamp(settings_.value("glowIntensity",100).toDouble()/100.0,0.0,2.0),std::clamp(settings_.value("glowSpread",24).toInt(),4,64),localTargets);if(preview)applyMetricColors(pulse);
-#ifdef _WIN32
- DWORD affinity=0;const DWORD requested=settings_.value("showInCaptures",false).toBool()?WDA_NONE:WDA_EXCLUDEFROMCAPTURE;if(!quick_ && (!GetWindowDisplayAffinity(reinterpret_cast<HWND>(badge_->winId()),&affinity) || affinity!=requested) && !showProtected(badge_)){badge_->setProperty("glowActive",false);glow_->hide();glowTimer_.stop();return;}
-#endif
- badge_->setProperty("glowActive",true);glow_->show();glow_->raise();static_cast<NotificationPanel*>(badge_)->updateCards();
- if(!glowTimer_.isActive())glowTimer_.start();
+void LookoutDock::expireAlertPreview(){
+ if(!alertPreviewUntil_ || alertPreviewUntil_>alertPreviewClock_.elapsed())return;
+ alertPreviewTimer_.stop();
+ alertPreviewUntil_=0;
+ alertPreviewMetric_=-1;
+ previewAlertTitle_.clear();
+ previewAlertBody_.clear();
+ applyMetricColors();
+ refreshPanel();
 }
 
-int LookoutDock::overlayPadding() const {return settings_.value("glowEnabled",false).toBool() || glowPreviewUntil_>glowClock_.elapsed()?glowPadding():0;}
-int LookoutDock::glowPadding() const {return std::clamp(settings_.value("glowSpread",24).toInt(),4,64)+2;}
-double LookoutDock::glowPeriod(double risk) const {return (4000-3200*std::clamp(risk,0.0,1.0))/std::clamp(settings_.value("glowSpeed",1).toDouble(),0.25,2.0);}
-
 void LookoutDock::setCaptureStatus(const QString &text){captureStatus_=text;if(dialog_)if(auto *label=dialog_->findChild<QLabel*>("captureStatus"))label->setText(text);}
+void LookoutDock::setPanelWarning(const QString &reason){
+ const QString current=ready_ && panelMode()!=2?reason:QString{};
+ if(panelWarningReason_==current)return;
+ panelWarningReason_=current;
+ if(current.isEmpty()){
+  if(panelWarning_)panelWarning_->hide();
+  return;
+ }
+ if(!panelWarning_){
+  panelWarning_=new QSystemTrayIcon(style()->standardIcon(QStyle::SP_MessageBoxWarning),this);
+  panelWarning_->setObjectName("lookoutPanelWarning");
+ }
+ panelWarning_->setToolTip((QStringLiteral("lookout: ")+current).left(127));
+ panelWarning_->show();
+}
 void LookoutDock::setHotkeyBinding(int index,obs_key_combination_t combination){
  if(index<0 || index>=HotkeyCount)return;
  if(obs_key_combination_is_empty(combination))obs_hotkey_load_bindings(keys_[index],nullptr,0);
@@ -1695,10 +1910,10 @@ void LookoutDock::refreshHotkeyEditors(){
  const QString fingerprint=all.join("\n");if(fingerprint!=hotkeyFingerprint_){hotkeyFingerprint_=fingerprint;saveKeys();}
 }
 
-double LookoutDock::glowRisk() const {return std::max({metricRisk(1),metricRisk(3),metricRisk(5)});}
 
 int LookoutDock::panelMode() const {return std::clamp(settings_.value("panelMode",0).toInt(),0,2);}
 void LookoutDock::syncVisibilityControls(){
+ dockButtons_["togglePanels"]->setChecked(panelMode()==1);
  dockButtons_["toggleThumbnail"]->setChecked(thumbnailEnabled());
  dockButtons_["toggleTextStats"]->setChecked(textStatsEnabled());
  dockButtons_["toggleHover"]->setChecked(settings_.value("hideOnHover",false).toBool());
@@ -1727,14 +1942,35 @@ void LookoutDock::syncVisibilityControls(){
  if(auto *mode=dialog_->findChild<QComboBox*>("panelMode")){QSignalBlocker blocker(mode);mode->setCurrentIndex(panelMode());}
  for(const auto &name:QStringList{"showThumbnail","showInCaptures"})if(auto *check=dialog_->findChild<QCheckBox*>(name)){QSignalBlocker blocker(check);check->setChecked(name=="showThumbnail"?thumbnailEnabled():settings_.value(name,name=="showStatus").toBool());}
 }
+QStringList LookoutDock::shortcutLabels(){
+ return {"Show panels","Hide panels until an alert","Disable panels and alerts","Toggle thumbnail",
+  "Toggle all metrics","Toggle capture visibility","Cycle anchor corners","Cycle saved positions",
+  "Toggle panels","Cycle panel detail","Toggle text stats","Cycle graph visibility","Cycle icon visibility",
+  "Toggle volume levels","Toggle hide on hover","Dismiss alerts","Reset panel position",
+  "Toggle panel placement editing","Open settings"};
+}
 void LookoutDock::activateAction(int action){
  if(!ready_)return;
  if((action==0 || action==1) && transformTimer_.isActive()){transformTimer_.stop();saveTransform();}
  const bool wasDisabled=panelMode()==2;
  switch(action){
+ case DockTogglePanels:activateAction(panelMode()==1?DockHidePanels:DockShowPanels);return;
+ case DockCycleDetail:{
+  const auto detail=panelPresentation();
+  settings_.setValue("panelPresentation",detail==PanelPresentation::Full?"minimal":
+   detail==PanelPresentation::Minimal?"icons":"full");
+  break;
+ }
+ case DockCycleGraphs:setContentPreference("graphVisibility",(graphVisibility()+1)%3);return;
+ case DockCycleIcons:setContentPreference("iconVisibility",(iconVisibility()+1)%3);return;
+ case DockVolume:settings_.setValue("audioLevels",!settings_.value("audioLevels",false).toBool());break;
+ case DockDismissAlerts:dismissAlert();return;
+ case DockResetPosition:defaultPosition();return;
+ case DockSettings:openSettings();return;
+ case DockEditPlacement:setEditMode(!editMode_);return;
  case 0:editHidden_=false;settings_.setValue("panelMode",1);break;
- case 1:editHidden_=true;sessionNotice_=false;settings_.setValue("panelMode",0);glowPreviewUntil_=0;glowPreviewMetric_=-1;thumbnailAlertPreview_.stop();if(!alertActive_)dismiss_.stop();break;
- case 2:settings_.setValue("panelMode",2);glowPreviewUntil_=0;glowPreviewMetric_=-1;thumbnailAlertPreview_.stop();break;
+ case 1:editHidden_=true;sessionNotice_=false;settings_.setValue("panelMode",0);alertPreviewUntil_=0;alertPreviewMetric_=-1;thumbnailAlertPreview_.stop();if(!alertActive_)dismiss_.stop();break;
+ case 2:settings_.setValue("panelMode",2);alertPreviewUntil_=0;alertPreviewMetric_=-1;thumbnailAlertPreview_.stop();break;
  case 3:settings_.setValue("showThumbnail",!thumbnailEnabled());break;
  case 4:metricsVisible_=!metricsVisible_;break;
  case 5:settings_.setValue("showInCaptures",!settings_.value("showInCaptures",false).toBool());break;
@@ -1763,14 +1999,14 @@ void LookoutDock::previewThumbnailAlert(){
 }
 void LookoutDock::updateAlertIcon(){
  if(!alertIcon_)return;
- const bool preview=glowPreviewUntil_>glowClock_.elapsed() && !previewAlertTitle_.isEmpty();
+ const bool preview=alertPreviewUntil_>alertPreviewClock_.elapsed() && !previewAlertTitle_.isEmpty();
  const auto latest=alerts_.constFind(lastAlertTitle_);
  const bool enabled=(latest!=alerts_.cend() || preview) && settings_.value("showAlertIcon",true).toBool() && thumbnailEnabled();
  const bool thumbnailPreview=thumbnailAlertPreview_.isActive();
  if(!enabled && !thumbnailPreview){alertIcon_->hide();return;}
  const QString title=preview?previewAlertTitle_:lastAlertTitle_;
  const QString role=thumbnailPreview?QStringLiteral("storage"):alertRole(title);
- const QColor rim=thumbnailPreview?warningColor(0):alertColor(title,preview?glowPreviewRisk_>=1:latest->critical);
+ const QColor rim=thumbnailPreview?warningColor(0):alertColor(title,preview?alertPreviewRisk_>=1:latest->critical);
  alertIcon_->setProperty("alertRole",role);alertIcon_->setProperty("alertColor",rim);
  const int size=std::clamp(std::min(preview_->width(),preview_->height())/2,24,160);
  alertIcon_->setFixedSize(size,size);
@@ -1788,7 +2024,18 @@ void LookoutDock::updateAlertIcon(){
 }
 
 bool LookoutDock::thumbnailEnabled() const {return settings_.value("showThumbnail",false).toBool();}
-bool LookoutDock::thumbnailDisplayed() const {return thumbnailEnabled() || thumbnailAlertPreview_.isActive();}
+bool LookoutDock::thumbnailDisplayed() const {
+ return (panelPresentation()!=PanelPresentation::Icons && thumbnailEnabled()) || thumbnailAlertPreview_.isActive();
+}
+int LookoutDock::groupedThumbnailWidth(QSize screen) const {
+ if(!metricsVisible_ || iconStripMode() || panelPresentation()==PanelPresentation::Icons)
+  return std::clamp(settings_.value("thumbnailWidth",320).toInt(),80,800);
+ const int preset=settings_.value("panelScale",1).toInt();
+ const int column=preset==4?std::clamp(settings_.value("panelWidth",520).toInt(),128,960):
+  LookoutLayout::presetWidth(preset,screen)+16;
+ // Use the selected scale before the metrics are fitted to the available height.
+ return std::max(1,std::min(screen.width(),column)-32);
+}
 void LookoutDock::layoutThumbnail(int cardWidth,int videoWidth){
  const int videoHeight=std::max(1,videoWidth*9/16);
  previewCard_->setFixedSize(cardWidth,videoHeight+16);
@@ -1807,13 +2054,16 @@ std::optional<double> LookoutDock::diskMinutesRemaining() const {
  return seconds?std::optional<double>(std::min(*seconds/60,365*1440.0)):std::nullopt;
 }
 void LookoutDock::configureGraphs(){
- const int design=quick_?0:settings_.value("graphAppearance",1).toInt(),seconds=settings_.value("graphWindow",60).toInt();
+ const int seconds=settings_.value("graphWindow",60).toInt();
+ const auto styleId=LookoutVisuals::chartStyleId(settings_.value("chartLines").toString());
+ const auto style=styleId=="columns"?ChartStyle::Columns:styleId=="dots"?ChartStyle::Dots:ChartStyle::Area;
+ const bool minimal=settings_.value("chartDetail",settings_.value("panelDesign").toString()=="minimal"?1:settings_.value("obsDetail",0).toInt()).toInt()==1;
  const double storageThreshold=totalBytes_>0 && settings_.value("storage",true).toBool()
   ? totalBytes_/BytesPerGiB*storageWarningPercent()/100 : -1;
  const std::array<double,HistoryGraphs::Count> thresholds={storageThreshold,
    settings_.value("encoder",true).toBool()?EncodingWarningPercent:-1,
    settings_.value("network",true).toBool()?NetworkWarningPercent:-1,-1,-1,-1};
- const bool dark=quick_?quick_->panelPalette().color(QPalette::Window).lightness()<128:design==0?obs_frontend_is_theme_dark():design==8?darkLogo():design!=7;
+ const bool dark=darkLogo();
  std::array<bool,HistoryGraphs::Count> selected{},mini{};
  std::array<QIcon,HistoryGraphs::Count> icons;
  for(int i=0;i<HistoryGraphs::Count;++i){
@@ -1822,7 +2072,8 @@ void LookoutDock::configureGraphs(){
   selected[i]=visibleGraphMode(id)!=GraphOff;mini[i]=mode==GraphMini;icons[i]=uiIcon(id,dark);
  }
  auto configure=[&](HistoryGraphs *graph,const std::array<bool,HistoryGraphs::Count> &selection){
-  graph->setCompactMetrics(mini);graph->setMetricIcons(icons);graph->setAppearance(design);
+  graph->setCompactMetrics(mini);graph->setMetricIcons(icons);graph->setChartStyle(style);
+  graph->setProperty("chartMinimal",minimal);
   graph->configure(seconds,selection,thresholds);
  };
  configure(graphs_,selected);
@@ -1832,22 +2083,36 @@ void LookoutDock::configureGraphs(){
   configure(graphViews_[i],individual);
  }
  bitrates_->setCompact(graphMode("bitrate")==GraphMini);
- bitrates_->setAppearance(design);bitrates_->setWindowSeconds(seconds);
+ bitrates_->setChartStyle(style);bitrates_->setWindowSeconds(seconds);
+ bitrates_->setProperty("chartMinimal",minimal);
  bitrates_->setIcons(uiIcon("record",dark),uiIcon("stream",dark));
+ replay_->setPresentation(style,graphMode("replay")==GraphMini,seconds,uiIcon("replay",dark),panelScale());
+ replay_->setProperty("chartMinimal",minimal);
 }
 
 
 void LookoutDock::applyPanelAppearance(){
- const int design=quick_?0:std::clamp(settings_.value("graphAppearance",1).toInt(),0,8);
- replay_->setPresentation(design,graphMode("replay")==GraphMini,settings_.value("graphWindow",60).toInt(),uiIcon("replay",design==0?obs_frontend_is_theme_dark():design==8?darkLogo():design!=7),panelScale());
- const double scale=panelScale();if(settings_.value("panelScale",1).toInt()!=4){const int width=int(std::round(320*scale));settings_.setValue("panelWidth",width+16);settings_.setValue("thumbnailWidth",std::max(80,width-16));syncGeometryControls();}
- QFont textFont=font();if(textFont.pointSizeF()>0)textFont.setPointSizeF(textFont.pointSizeF()*scale);else textFont.setPixelSize(std::max(8,int(textFont.pixelSize()*scale)));if(design==6)textFont.setFamily("Consolas");if(badge_->property("panelFont").value<QFont>()!=textFont){badge_->setFont(textFont);badge_->setProperty("panelFont",textFont);}
+ const auto theme=LookoutVisuals::themeId(settings_.value("panelDesign").toString(),settings_.value("graphAppearance",0).toInt());
+ const int design=LookoutVisuals::themeIds().indexOf(theme);
+ const bool dark=darkLogo();
+ const double scale=panelScale();
+ const int preset=settings_.value("panelScale",1).toInt();
+ if(preset!=4){
+  auto *screen=QGuiApplication::screens().value(settings_.value("monitor",0).toInt(),QGuiApplication::primaryScreen());
+  const QSize available=screen?screen->availableGeometry().size():QSize(1920,1080);
+  const int thumbnailWidth=LookoutLayout::presetWidth(preset,available)-16;
+  settings_.setValue("panelWidth",int(std::round(320*scale))+16);
+  settings_.setValue("thumbnailWidth",std::max(80,thumbnailWidth));
+  syncGeometryControls();
+ }
+ QFont textFont=font();if(textFont.pointSizeF()>0)textFont.setPointSizeF(textFont.pointSizeF()*scale);else textFont.setPixelSize(std::max(8,int(textFont.pixelSize()*scale)));if(badge_->property("panelFont").value<QFont>()!=textFont){badge_->setFont(textFont);badge_->setProperty("panelFont",textFont);}
  auto graphs=QVector<HistoryGraphs*>{graphs_};for(auto *view:graphViews_)graphs.append(view);for(auto *graph:graphs)if(graph){if(graph->property("uiScale").toDouble()!=scale){graph->setProperty("uiScale",scale);graph->setMinimumWidth(1);graph->updateGeometry();graph->update();}if(graph->property("cardSpacing")!=settings_.value("cardSpacing",8)){graph->setProperty("cardSpacing",settings_.value("cardSpacing",8));graph->updateGeometry();graph->update();}}
  if(bitrates_->property("uiScale").toDouble()!=scale){bitrates_->setProperty("uiScale",scale);bitrates_->setMinimumWidth(1);bitrates_->updateGeometry();bitrates_->update();}
  const int spacing=settings_.value("cardSpacing",8).toInt();panelLayout_->setSpacing(spacing);information_->layout()->setSpacing(spacing);badge_->layout()->setSpacing(spacing);
- for(int i=0;i<StatCount;++i){const int size=std::max(10,int(14*scale));statIcons_[i]->setFixedSize(size,size);statIcons_[i]->setPixmap(uiIcon(statDefinitions_[i].icon,design==0?obs_frontend_is_theme_dark():design==8?darkLogo():design!=7).pixmap(size,size));}
+ for(int i=0;i<StatCount;++i){const int size=std::max(10,int(14*scale));statIcons_[i]->setFixedSize(size,size);statIcons_[i]->setPixmap(uiIcon(statDefinitions_[i].icon,dark).pixmap(size,size));}
 
- const QPalette colors=quick_?quick_->panelPalette():LookoutVisuals::panelPalette(QApplication::palette(),design,darkLogo());
+ QPalette colors=quick_?quick_->panelPalette():LookoutVisuals::panelPalette(QApplication::palette(),design,dark);
+ if(!quick_ && design==0)colors.setColor(QPalette::BrightText,LookoutVisuals::overlayTheme("obs",dark).color(QPalette::BrightText));
  if(badge_->property("appliedPanelPalette").value<QPalette>()!=colors || badge_->property("panelDesign").toInt()!=design){badge_->setPalette(colors);badge_->setProperty("appliedPanelPalette",colors);badge_->setProperty("panelDesign",design);badge_->update();}
  // Scope palette/font rules to the custom overlay, shielding it from OBS's
  // global QWidget stylesheet without changing native dock/settings controls.
@@ -1855,12 +2120,7 @@ void LookoutDock::applyPanelAppearance(){
  if(badge_->styleSheet()!=rules)badge_->setStyleSheet(rules);
  const double opacity=std::clamp(settings_.value("backgroundOpacity",100).toDouble()/100.0,0.0,1.0);
  if(badge_->property("backgroundOpacity").toDouble()!=opacity || !badge_->property("backgroundOpacity").isValid()){badge_->setProperty("backgroundOpacity",opacity);badge_->update();}
- const bool blur=settings_.value("blurAmount",0).toInt()>0;badge_->setProperty("clipBlur",blur);badge_->setProperty("publicCards",settings_.value("showInCaptures",false).toBool());
-#ifdef _WIN32
- const auto handle=badge_->winId();if(backdropHandle_!=handle){backdropHandle_=handle;const HWND hwnd=reinterpret_cast<HWND>(handle);const int none=1;DwmSetWindowAttribute(hwnd,38,&none,sizeof(none));const MARGINS margins{0,0,0,0};DwmExtendFrameIntoClientArea(hwnd,&margins);setNativeBlur(hwnd,false);}
-#endif
  static_cast<NotificationPanel*>(badge_)->updateCards();
- if(dialog_)if(auto *status=dialog_->findChild<QLabel*>("blurStatus")){status->setText("Background blur is unavailable on this system.");status->setVisible(blur&&!badge_->property("blurAvailable").toBool());}
 }
 
 void LookoutDock::replayPacket(obs_output_t*,encoder_packet *packet,encoder_packet_time*,void *data){if(packet)static_cast<LookoutDock*>(data)->replayTracker_.append(packet->dts_usec,packet->size,packet->type==OBS_ENCODER_VIDEO && packet->keyframe);}

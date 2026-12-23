@@ -2,6 +2,9 @@ param(
     [ValidateSet('All', 'Quick', 'Native', 'Desktop')]
     [string] $Scope = 'All',
     [string] $ObsBin = (Join-Path $env:ProgramFiles 'obs-studio/bin/64bit'),
+    [string] $NativeBuild,
+    [string] $QuickBuild,
+    [string] $ReportDirectory,
     [switch] $Snapshots,
     [switch] $AllowDesktopInteraction
 )
@@ -15,10 +18,10 @@ if ($Snapshots -and $Scope -notin 'All', 'Quick') {
 }
 $project = Split-Path $PSScriptRoot -Parent
 $configuration = 'RelWithDebInfo'
-$nativeBuild = Join-Path $project 'build'
-$quickBuild = Join-Path $project 'build-quick'
-$report = Join-Path $nativeBuild ('qa/' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
-New-Item -ItemType Directory -Path $report -Force | Out-Null
+if (!$NativeBuild) { $NativeBuild = Join-Path $project 'build' }
+if (!$QuickBuild) { $QuickBuild = Join-Path $project 'build-quick' }
+$report = if ($ReportDirectory) { $ReportDirectory } else { Join-Path $NativeBuild ('qa/' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff')) }
+$report = (New-Item -ItemType Directory -Path $report -Force).FullName
 Write-Host "QA results: $report"
 
 function Get-BuildCache([string] $Build) {
@@ -43,13 +46,22 @@ function Use-ObsRuntime {
     if (!(Test-Path -LiteralPath (Join-Path $ObsBin 'obs.dll'))) {
         throw "OBS runtime missing at $ObsBin. Use -ObsBin to specify the OBS bin/64bit folder."
     }
-    $tempDir = Join-Path $nativeBuild 'test-temp'
+    $tempDir = Join-Path $report 'test-temp'
     New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
     $env:PATH = "$ObsBin;$($previous.PATH)"
     $env:QT_PLUGIN_PATH = $ObsBin
     $env:QT_QPA_PLATFORM_PLUGIN_PATH = Join-Path $ObsBin 'platforms'
     $env:QML_IMPORT_PATH = ''
     $env:TEMP = $env:TMP = $tempDir
+}
+
+function Use-QuickRuntime {
+    $cache = Get-BuildCache $QuickBuild
+    $qt = (Get-Item -LiteralPath $cache.Qt6_DIR).Parent.Parent.Parent.FullName
+    $env:PATH = "$(Join-Path $qt 'bin');$($previous.PATH)"
+    $env:QT_PLUGIN_PATH = Join-Path $qt 'plugins'
+    $env:QT_QPA_PLATFORM_PLUGIN_PATH = Join-Path $qt 'plugins/platforms'
+    $env:QML_IMPORT_PATH = Join-Path $qt 'qml'
 }
 
 function Invoke-Checks([string] $Build, [string] $Name, [string] $ReportName) {
@@ -61,11 +73,12 @@ function Invoke-Checks([string] $Build, [string] $Name, [string] $ReportName) {
     Check-Exit "$Name tests"
 }
 
-$qaVariables = 'LOOKOUT_QUICK_QA', 'LOOKOUT_GPU_CAPTURE', 'LOOKOUT_BLUR_CAPTURE',
+$qaVariables = 'LOOKOUT_QUICK_QA', 'LOOKOUT_GPU_CAPTURE',
     'LOOKOUT_WGC_QA', 'LOOKOUT_REPLAY_QA', 'LOOKOUT_SCREENSHOT', 'LOOKOUT_OBS_ROOT'
 $previous = @{}
 foreach ($name in $qaVariables + @('PATH', 'QT_PLUGIN_PATH', 'QT_QPA_PLATFORM_PLUGIN_PATH',
-        'QML_IMPORT_PATH', 'QT_QPA_PLATFORM', 'LOOKOUT_QA_SNAPSHOTS', 'TEMP', 'TMP', 'MSBUILDDISABLENODEREUSE')) {
+        'QML_IMPORT_PATH', 'QT_QPA_PLATFORM', 'QT_QUICK_BACKEND', 'QT_FORCE_STDERR_LOGGING',
+        'LOOKOUT_QA_SNAPSHOTS', 'TEMP', 'TMP', 'MSBUILDDISABLENODEREUSE')) {
     $previous[$name] = [Environment]::GetEnvironmentVariable($name)
 }
 
@@ -75,12 +88,7 @@ try {
     if ($Scope -ne 'Desktop') { $env:QT_QPA_PLATFORM = 'minimal:enable_fonts' }
     $env:MSBUILDDISABLENODEREUSE = '1'
     if ($Scope -in 'All', 'Quick') {
-        $cache = Get-BuildCache $quickBuild
-        $qt = (Get-Item -LiteralPath $cache.Qt6_DIR).Parent.Parent.Parent.FullName
-        $env:PATH = "$(Join-Path $qt 'bin');$($previous.PATH)"
-        $env:QT_PLUGIN_PATH = Join-Path $qt 'plugins'
-        $env:QT_QPA_PLATFORM_PLUGIN_PATH = Join-Path $qt 'plugins/platforms'
-        $env:QML_IMPORT_PATH = Join-Path $qt 'qml'
+        Use-QuickRuntime
         if ($Snapshots) {
             $env:LOOKOUT_QA_SNAPSHOTS = Join-Path $report 'snapshots'
             New-Item -ItemType Directory -Path $env:LOOKOUT_QA_SNAPSHOTS -Force | Out-Null
@@ -90,6 +98,16 @@ try {
     if ($Scope -in 'All', 'Native') {
         Use-ObsRuntime
         Invoke-Checks $nativeBuild 'OBS integration' 'native'
+    }
+    if ($Scope -eq 'All' -and $Snapshots) {
+        $paletteFixture = Join-Path $env:LOOKOUT_QA_SNAPSHOTS 'panel-theme-fixtures.json'
+        if (!(Test-Path -LiteralPath $paletteFixture -PathType Leaf)) { throw 'The native palette fixture is missing.' }
+        Use-QuickRuntime
+        $env:QT_QUICK_BACKEND = 'software'
+        $env:QT_FORCE_STDERR_LOGGING = '1'
+        & (Join-Path $QuickBuild "$configuration/lookout-qml-tests.exe") -platform 'minimal:enable_fonts' `
+            -input (Join-Path $PSScriptRoot 'qml/tst_overlay_render.qml') LookoutOverlayRender::test_chartThemeSnapshots
+        Check-Exit 'Panel theme snapshots'
     }
     if ($Scope -eq 'Desktop') {
         Use-ObsRuntime
@@ -106,7 +124,6 @@ try {
         New-Item -ItemType Directory -Path $evidence -Force | Out-Null
         $env:LOOKOUT_QUICK_QA = $renderer
         $env:LOOKOUT_GPU_CAPTURE = Join-Path $evidence 'overlay'
-        $env:LOOKOUT_BLUR_CAPTURE = Join-Path $evidence 'blur'
         $env:LOOKOUT_WGC_QA = $env:LOOKOUT_REPLAY_QA = '1'
         $env:LOOKOUT_OBS_ROOT = (Get-Item -LiteralPath $ObsBin).Parent.Parent.FullName
         Push-Location -LiteralPath $ObsBin

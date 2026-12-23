@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "shared-preview.hpp"
-#include "backdrop.hpp"
+
 #include "panel-transition.hpp"
 #include "updater.hpp"
 #include "glyph-provider.hpp"
@@ -37,6 +37,7 @@ class Controller final:public QObject {
  Q_OBJECT
  Q_PROPERTY(QVariantMap scene READ scene NOTIFY changed)
  Q_PROPERTY(QVariantMap motion READ motion NOTIFY motionChanged)
+ Q_PROPERTY(QVariantMap audioMeterLevels READ audioMeterLevels NOTIFY audioMeterLevelsChanged)
  Q_PROPERTY(QVariantMap settings READ settings NOTIFY settingsChanged)
  Q_PROPERTY(int shortcutIndex READ shortcutIndex NOTIFY shortcutChanged)
  Q_PROPERTY(QObject* updater READ updater CONSTANT)
@@ -53,16 +54,25 @@ public:
  std::unique_ptr<QQuickView> settingsView;
  HICON settingsCaptionIcon=nullptr;
  std::optional<bool> settingsIconDark;
+ HWND themedSettingsWindow=nullptr;
+ QColor settingsCaptionColor,settingsCaptionInk;
  QTimer settingsFit;
  QLocalSocket socket;
  QVariantMap scene()const{return scene_;}
  QVariantMap motion()const{return motion_;}
+ QVariantMap audioMeterLevels()const{return audioMeterLevels_;}
+ void acceptAudioMeterLevels(const QJsonObject &levels){
+  const auto next=levels.toVariantMap();
+  if(audioMeterLevels_==next)return;
+  audioMeterLevels_=next;
+  emit audioMeterLevelsChanged();
+ }
  QVariantMap settings() const { return settings_; }
  int shortcutIndex() const { return shortcutIndex_; }
  QByteArray incoming;
  QVariantMap scene_;
  QVariantMap motion_;
- QVariantMap hoverOpacities_;
+ QVariantMap audioMeterLevels_;
  QJsonObject visibleScene_;
  PanelTransition transition_;
  QElapsedTimer motionClock_;
@@ -76,8 +86,6 @@ public:
  HANDLE parent=nullptr;
  bool initialized=false,privateMode=true;
  bool colorPickerOpen=false;
- QVector<HWND> backdrops;
- BackdropHost backdropHost;
  Controller(){
   motionTimer_.setTimerType(Qt::PreciseTimer);
   motionTimer_.setInterval(16);
@@ -93,7 +101,6 @@ public:
   }
   settingsView.reset();
   if(settingsCaptionIcon)DestroyIcon(settingsCaptionIcon);
-  clearBackdrops();
   if(parent)CloseHandle(parent);
  }
  void send(QJsonObject o){socket.write(QJsonDocument(o).toJson(QJsonDocument::Compact)+'\n');socket.flush();}
@@ -104,31 +111,13 @@ public:
         {"trackPointer",true},{"sx",origin.x()},{"sy",origin.y()},{"ex",origin.x()},{"ey",origin.y()}});
  }
  Q_INVOKABLE void dismiss(){send({{"type","dismiss"}});}
- Q_INVOKABLE void setCardHoverOpacity(const QString &key,double opacity){
-  const auto cards=visibleScene_["cards"].toArray();
-  for(int index=0;index<cards.size();++index){
-   if(cardKey(cards[index].toObject())!=key)continue;
-   opacity=std::clamp(opacity,0.0,1.0);hoverOpacities_[key]=opacity;
-   if(index>=backdrops.size() || motionTimer_.isActive() || !targetVisible_ || !view.isVisible())return;
-   const HWND window=backdrops[index];
-   if(opacity<=0 || visibleScene_["blurAmount"].toInt()<=0){ShowWindow(window,SW_HIDE);return;}
-   if(!protect(window,visibleScene_["public"].toBool()) ||
-      !backdropHost.update(window,visibleScene_["blurAmount"].toInt()) ||
-      !SetLayeredWindowAttributes(window,0,BYTE(qRound(opacity*255)),LWA_ALPHA)){
-    ShowWindow(window,SW_HIDE);return;
-   }
-   SetWindowPos(window,reinterpret_cast<HWND>(view.winId()),0,0,0,0,
-                SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
-   return;
-  }
- }
  Q_INVOKABLE void setting(QString action,QVariant value={},QString key={}){
   send({{"type","settings"},{"action",action},{"key",key},{"value",QJsonValue::fromVariant(value)}});
  }
- Q_INVOKABLE void chooseGlowColor(const QString &key,const QString &code){
+ Q_INVOKABLE void chooseAlertColor(const QString &key,const QString &code){
   const QColor current(code);
   if(!settingsView || colorPickerOpen || !current.isValid() ||
-     (key!="glowWarningColor" && key!="glowCriticalColor"))return;
+     (key!="alertWarningColor" && key!="alertCriticalColor"))return;
   static auto custom=[]{
    std::array<COLORREF,16> colors;
    colors.fill(RGB(255,255,255));
@@ -184,7 +173,7 @@ public:
                      state["canRestartObs"].toBool(),state["portableObs"].toBool());
   emit settingsChanged();
   if(!open){
-   updateSettingsIcon();
+   updateSettingsFrame();
    return;
   }
   const bool firstOpen=!settingsView;
@@ -210,15 +199,10 @@ public:
    }
    connect(settingsView.get(),&QWindow::screenChanged,this,[this]{
     settingsFit.start();
-    QTimer::singleShot(0,this,&Controller::updateSettingsIcon);
+    QTimer::singleShot(0,this,&Controller::updateSettingsFrame);
    });
    fitSettings(true);
   }
-  updateSettingsIcon();
-  settingsView->show();
-  settingsView->raise();
-  settingsView->requestActivate();
-  settingsFit.start();
   const auto settingsWindow=reinterpret_cast<HWND>(settingsView->winId());
   SetPropW(settingsWindow,L"LookoutSettings",reinterpret_cast<HANDLE>(1));
   const auto extendedStyle=GetWindowLongPtrW(settingsWindow,GWL_EXSTYLE);
@@ -226,8 +210,13 @@ public:
    SetWindowLongPtrW(settingsWindow,GWL_EXSTYLE,extendedStyle|WS_EX_DLGMODALFRAME);
    SetWindowPos(settingsWindow,nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED);
   }
+  updateSettingsFrame();
+  settingsView->show();
+  settingsView->raise();
+  settingsView->requestActivate();
+  settingsFit.start();
  }
- void updateSettingsIcon(){
+ void updateSettingsFrame(){
   if(!settingsView)return;
   const bool dark=settings_.value("logoDark").toBool();
   if(settingsIconDark!=dark){
@@ -244,6 +233,23 @@ public:
   const auto settingsWindow=reinterpret_cast<HWND>(settingsView->winId());
   if(settingsCaptionIcon && SendMessageW(settingsWindow,WM_GETICON,ICON_SMALL,0)!=reinterpret_cast<LPARAM>(settingsCaptionIcon))
    SendMessageW(settingsWindow,WM_SETICON,ICON_SMALL,reinterpret_cast<LPARAM>(settingsCaptionIcon));
+
+  const auto *root=settingsView->rootObject();
+  if(!root)return;
+  const QColor background=root->property("pageColor").value<QColor>();
+  const QColor ink=root->property("ink").value<QColor>();
+  if(!background.isValid() || !ink.isValid() ||
+     (themedSettingsWindow==settingsWindow && settingsCaptionColor==background && settingsCaptionInk==ink))return;
+  const BOOL darkCaption=root->property("darkAppearance").toBool()?TRUE:FALSE;
+  const COLORREF caption=RGB(background.red(),background.green(),background.blue());
+  const COLORREF captionText=RGB(ink.red(),ink.green(),ink.blue());
+  DwmSetWindowAttribute(settingsWindow,DWMWA_USE_IMMERSIVE_DARK_MODE,&darkCaption,sizeof(darkCaption));
+  // Windows 11 accepts exact caption colors. Earlier versions keep native styling.
+  DwmSetWindowAttribute(settingsWindow,DWMWA_CAPTION_COLOR,&caption,sizeof(caption));
+  DwmSetWindowAttribute(settingsWindow,DWMWA_TEXT_COLOR,&captionText,sizeof(captionText));
+  themedSettingsWindow=settingsWindow;
+  settingsCaptionColor=background;
+  settingsCaptionInk=ink;
  }
  bool eventFilter(QObject *object,QEvent *event) override {
   if(object!=settingsView.get())return false;
@@ -304,9 +310,8 @@ public:
  void hideNow(){
   motionTimer_.stop();
   targetVisible_=false;
-  view.hide();hideBackdrops();
+  view.hide();
   visibleScene_={};
-  hoverOpacities_.clear();
   if(!scene_.isEmpty()){scene_.clear();emit changed();}
   setMotion({});
  }
@@ -321,13 +326,12 @@ public:
   const auto bounds=rect(visibleScene_["bounds"].toObject());
   if(view.geometry()!=bounds)view.setGeometry(bounds);
   QRegion region;
-  const int margin=visibleScene_["glow"].toBool()?visibleScene_["glowSpread"].toInt()+3:2;
+  const int margin=2;
   for(const auto &entry:visibleScene_["cards"].toArray())
    region+=rect(entry.toObject()).adjusted(-margin,-margin,margin,margin);
   view.setMask(region);
   setMotion({});
   showOnTop();
-  syncBackdrops(visibleScene_,reinterpret_cast<HWND>(view.winId()));
   view.update();
  }
  void renderTransition(const PanelTransition::Frame &frame){
@@ -359,11 +363,9 @@ public:
   for(const auto &entry:visibleScene_["cards"].toArray())
    cards.append(rect(entry.toObject()).translated(bounds.topLeft()));
   transition_.begin(style,targetVisible_,cards,screen,visibleScene_["right"].toBool(),previous);
-  const int margin=std::max(visibleScene_["glow"].toBool()?visibleScene_["glowSpread"].toInt()+3:2,
-                            style==PanelTransition::Style::Blur?26:2);
+  const int margin=style==PanelTransition::Style::Blur?26:2;
   const auto envelope=transition_.envelope().toAlignedRect().adjusted(-margin,-margin,margin,margin);
   const QRect canvas=bounds.united(envelope.intersected(screen));
-  hideBackdrops();
   if(view.geometry()!=canvas)view.setGeometry(canvas);
   view.setMask({});
   renderTransition(transition_.sample(0));
@@ -375,7 +377,7 @@ public:
   const auto bounds=rect(s["bounds"].toObject());
   if(s["version"].toInt()!=1 || bounds.isEmpty() || bounds.width()>32768 || bounds.height()>32768 || s["cards"].toArray().size()>32){hideNow();return;}
   const auto blockReason=s["blockReason"].toString();
-  if(!blockReason.isEmpty()){hideNow();send({{"type","status"},{"text",blockReason}});return;}
+  if(!blockReason.isEmpty()){hideNow();return;}
   const auto texture=s["texture"].toObject();if(!initialized){const quint32 low=quint32(texture["luidLow"].toDouble());const qint32 high=qint32(texture["luidHigh"].toDouble());if(!texture["graphicsReady"].toBool())return;if(low || high)view.setGraphicsDevice(QQuickGraphicsDevice::fromAdapter(low,high));view.engine()->addImageProvider("glyph",new Glyphs);view.rootContext()->setContextProperty("controller",this);view.setColor(Qt::transparent);view.setResizeMode(QQuickView::SizeRootObjectToView);view.setTitle("lookout panels");view.setFlags(Qt::Tool|Qt::FramelessWindowHint|Qt::WindowStaysOnTopHint|Qt::WindowDoesNotAcceptFocus|Qt::WindowTransparentForInput);view.setSource(QUrl("qrc:/quick/Main.qml"));if(view.status()==QQuickView::Error){send({{"type","status"},{"text","lookout QML could not load. Reinstall the complete package."}});QCoreApplication::exit(2);return;}initialized=true;}
   // Hide before changing affinity or recreating styles: no public frame during
   // a private/public transition. Verify every native window before exposure.
@@ -385,7 +387,7 @@ public:
   if(hardCut)hideNow();
   if(inputChange)view.setFlag(Qt::WindowTransparentForInput,!edit);
   privateMode=!publicMode;
-  const auto hwnd=reinterpret_cast<HWND>(view.winId());if(!protect(hwnd,publicMode)){hideNow();send({{"type","status"},{"text","Panel hidden: Windows capture exclusion could not be verified"}});return;}
+  const auto hwnd=reinterpret_cast<HWND>(view.winId());if(!protect(hwnd,publicMode)){hideNow();send({{"type","status"},{"text","Windows capture exclusion could not be verified"},{"unavailable",true}});return;}
   LONG_PTR flags=GetWindowLongPtrW(hwnd,GWL_EXSTYLE);flags|=WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE;if(edit)flags&=~WS_EX_TRANSPARENT;else flags|=WS_EX_TRANSPARENT;SetWindowLongPtrW(hwnd,GWL_EXSTYLE,flags);
   const auto style=PanelTransition::parse(s["transition"].toString());
   const bool animate=!hardCut && !edit && style!=PanelTransition::Style::Instant;
@@ -409,44 +411,10 @@ public:
   }else if(!motionTimer_.isActive() || !animate)hideNow();
   send({{"type","status"},{"text",publicMode?"Panels can appear in desktop capture":"Windows capture exclusion is on"}});
  }
- void hideBackdrops(){for(auto w:backdrops)ShowWindow(w,SW_HIDE);}
- void clearBackdrops(){while(!backdrops.isEmpty())removeBackdrop();}
- void removeBackdrop(){const auto window=backdrops.takeLast();backdropHost.remove(window);DestroyWindow(window);}
- void syncBackdrops(const QJsonObject &s,HWND panel){
-  const int amount=std::clamp(s["blurAmount"].toInt(),0,100);
-  if(amount==0){clearBackdrops();return;}
-  const auto cards=s["cards"].toArray();
-  static bool registered=false;if(!registered){WNDCLASSW cls{};cls.hInstance=GetModuleHandleW(nullptr);cls.lpszClassName=L"LookoutQuickBackdrop";cls.lpfnWndProc=[](HWND hwnd,UINT message,WPARAM w,LPARAM l)->LRESULT{if(message==WM_NCCALCSIZE && w)return 0;if(message==WM_NCHITTEST)return HTTRANSPARENT;if(message==WM_MOUSEACTIVATE)return MA_NOACTIVATE;if(message==WM_PAINT){PAINTSTRUCT paint;BeginPaint(hwnd,&paint);EndPaint(hwnd,&paint);return 0;}return DefWindowProcW(hwnd,message,w,l);};registered=RegisterClassW(&cls)!=0;}
-  // The blur HWND has no controls and must not participate in pointer hit tests.
-  while(backdrops.size()>cards.size())removeBackdrop();
-  while(registered && backdrops.size()<cards.size()){
-   const auto w=CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE|WS_EX_TRANSPARENT|WS_EX_LAYERED|WS_EX_TOPMOST|WS_EX_NOREDIRECTIONBITMAP,
-    L"LookoutQuickBackdrop",L"",WS_POPUP|WS_DISABLED|WS_THICKFRAME|WS_CAPTION,0,0,1,1,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
-   if(!w)break;
-   if(!SetLayeredWindowAttributes(w,0,255,LWA_ALPHA)){DestroyWindow(w);break;}
-   backdrops<<w;
-  }
-  RECT origin{};GetWindowRect(panel,&origin);const qreal dpi=view.devicePixelRatio();
-  for(int i=0;i<backdrops.size();++i){
-   auto w=backdrops[i];
-   if(!protect(w,s["public"].toBool())){ShowWindow(w,SW_HIDE);continue;}
-   if(!backdropHost.update(w,amount)){ShowWindow(w,SW_HIDE);continue;}
-   const auto c=cards[i].toObject();
-   const double opacity=hoverOpacities_.value(cardKey(c),c["hoverHidden"].toBool()?0.0:1.0).toDouble();
-   if(!SetLayeredWindowAttributes(w,0,BYTE(qRound(opacity*255)),LWA_ALPHA)){
-    ShowWindow(w,SW_HIDE);continue;
-   }
-   const int x=origin.left+qRound(c["x"].toDouble()*dpi),y=origin.top+qRound(c["y"].toDouble()*dpi),
-    width=qRound(c["w"].toDouble()*dpi),height=qRound(c["h"].toDouble()*dpi);
-   const int corner=2;const DWORD border=0xfffffffe;
-   DwmSetWindowAttribute(w,33,&corner,sizeof(corner));DwmSetWindowAttribute(w,34,&border,sizeof(border));
-   SetWindowPos(w,panel,x,y,width,height,SWP_NOACTIVATE|(opacity>0?SWP_SHOWWINDOW:0));
-   if(opacity<=0)ShowWindow(w,SW_HIDE);
-  }
- }
 signals:
  void changed();
  void motionChanged();
+ void audioMeterLevelsChanged();
  void settingsChanged();
  void shortcutChanged();
 };
@@ -456,8 +424,26 @@ int main(int argc,char **argv){
  QCommandLineParser args;args.addOption(QCommandLineOption(QStringLiteral("socket"),QStringLiteral("Local endpoint"),QStringLiteral("endpoint")));args.addOption(QCommandLineOption(QStringLiteral("token"),QStringLiteral("Session token"),QStringLiteral("token")));args.addOption(QCommandLineOption(QStringLiteral("parent"),QStringLiteral("OBS process"),QStringLiteral("pid")));args.process(app);if(args.value("socket").isEmpty() || args.value("token").isEmpty() || args.value("parent").isEmpty())return 1;
  Controller c;c.updaterParent_=args.value("parent").toUInt();c.parent=OpenProcess(SYNCHRONIZE,FALSE,c.updaterParent_);if(!c.parent)return 1;c.heartbeat.start();
  QObject::connect(&c.socket,&QLocalSocket::connected,&c,[&]{c.send({{"type","hello"},{"version",1},{"token",args.value("token")}});});QObject::connect(&c.socket,&QLocalSocket::disconnected,&app,&QCoreApplication::quit);
- QObject::connect(&c.socket,&QLocalSocket::readyRead,&c,[&]{c.incoming+=c.socket.readAll();if(c.incoming.size()>2*1024*1024){app.exit(3);return;}for(int end;(end=c.incoming.indexOf('\n'))>=0;){auto line=c.incoming.left(end);c.incoming.remove(0,end+1);QJsonParseError error;auto document=QJsonDocument::fromJson(line,&error);if(error.error!=QJsonParseError::NoError){app.exit(3);return;}auto object=document.object();c.heartbeat.restart();if(object["type"]=="quit"){app.quit();return;}if(object["type"]=="scene")c.accept(object["scene"].toObject());else if(object["type"]=="settings")c.acceptSettings(object["state"].toObject(),object["open"].toBool());else if(object["type"]=="updateRestartDeclined")c.updater_.restartDeclined(object["reason"].toString());}});
- QTimer watchdog;watchdog.setInterval(500);QObject::connect(&watchdog,&QTimer::timeout,&c,[&]{if((!c.colorPickerOpen && c.heartbeat.elapsed()>5000) || WaitForSingleObject(c.parent,0)!=WAIT_TIMEOUT){c.view.hide();c.hideBackdrops();app.quit();}});watchdog.start();
+ QObject::connect(&c.socket,&QLocalSocket::readyRead,&c,[&]{
+  c.incoming+=c.socket.readAll();
+  if(c.incoming.size()>2*1024*1024){app.exit(3);return;}
+  for(int end;(end=c.incoming.indexOf('\n'))>=0;){
+   const auto line=c.incoming.left(end);
+   c.incoming.remove(0,end+1);
+   QJsonParseError error;
+   const auto document=QJsonDocument::fromJson(line,&error);
+   if(error.error!=QJsonParseError::NoError){app.exit(3);return;}
+   const auto object=document.object();
+   c.heartbeat.restart();
+   const auto type=object["type"].toString();
+   if(type=="quit"){app.quit();return;}
+   if(type=="scene")c.accept(object["scene"].toObject());
+   else if(type=="audioMeterLevels")c.acceptAudioMeterLevels(object["levels"].toObject());
+   else if(type=="settings")c.acceptSettings(object["state"].toObject(),object["open"].toBool());
+   else if(type=="updateRestartDeclined")c.updater_.restartDeclined(object["reason"].toString());
+  }
+ });
+ QTimer watchdog;watchdog.setInterval(500);QObject::connect(&watchdog,&QTimer::timeout,&c,[&]{if((!c.colorPickerOpen && c.heartbeat.elapsed()>5000) || WaitForSingleObject(c.parent,0)!=WAIT_TIMEOUT){c.view.hide();app.quit();}});watchdog.start();
  c.socket.connectToServer(args.value("socket"));return app.exec();
 }
 #include "main.moc"

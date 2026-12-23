@@ -5,26 +5,23 @@ has no dependency on the separate Recording Folder dock.
 
 ## Dock and settings
 
-The icon-only dock defaults to Show panels, Hide panels, Cycle anchor corners,
-Cycle saved positions, Display mode and Settings. Buttons keep equal spacing
-as the dock wraps or stacks. In the Dock settings page, add, remove or reorder
-buttons, or restore the defaults. The preset button becomes available when you
-save a position.
-The dock inherits the OBS theme. The dock's Settings button and OBS's
-**Tools → lookout Settings** open the same Qt Quick window with Overlay,
-Panels, Appearance, Placement, Alerts, Shortcuts and About pages.
+The icon-only dock defaults to Toggle panels and Settings. The dock shows overlay
+status and wraps its buttons to fit. Use **Controls → Dock buttons** to add,
+remove or reorder buttons, switch between icons and labels, or restore defaults.
+The dock's Settings button and OBS's **Tools → lookout Settings** open the same
+Qt Quick window. Its palette follows **Panels → View**. The Windows 11 caption
+uses the same colors. Placement is under Overlay, and Shortcuts is under Controls.
 Changes save immediately. Turn on Edit panel placement to move cards or grab
 a lower-right resize grip. Precision Placement keeps pixel dimensions,
-insets and snapping visible on that page. The window fits each page to the
-available display space.
+insets and snapping visible on that page. The window uses a stable size when
+switching pages. Narrow layouts offer section shortcuts and scrollable content.
 
 ## Layout and presentation
 
 - Panel visibility: Alerts only, Always visible or Disabled (including alerts).
-- **Panels → Thumbnail → Show thumbnail** includes the live OBS program output
-  in any display mode.
-  Thumbnail placement is above, below, left or right. Narrow side-by-side
-  layouts shrink the thumbnail or stack vertically to keep metrics readable.
+- **Panels → View → Show thumbnail** includes the live OBS program output at
+  the same preferred size in Full and Minimal. Under **Panels → Sources**,
+  position it above, below, or beside the metrics.
 - Preview beside **Show alert symbol on thumbnail** displays a sample storage
   warning icon on the live thumbnail for 10 seconds without changing either setting.
 - Metrics contains universal Recording, Storage, Streaming, Encoder, Virtual
@@ -34,9 +31,11 @@ available display space.
 - CPU usage and memory usage report the OBS process. Disk full in estimates
   remaining recording time from free space and recent measured recording
   throughput. These metrics have individual toggles and icons.
-- **Icons** shows the selected metric glyphs. **Active icons** shows running
-  outputs and active alerts. **Custom** uses the individual stat and graph
-  settings.
+- **Panel detail** switches between Full, Minimal and Icons. Full uses the
+  individual thumbnail, stat, graph and audio settings. Minimal shows
+  recording status, disk capacity and one selected mixer source. Icons uses
+  glyphs and gauges for those readings and active alerts. All three share
+  the same saved panel settings.
 - Placement groups display, anchor, four size presets, one custom scale and saved
   positions. Individual card grips resize that card without scaling the others.
   Reset position restores the selected anchor. Position presets include card
@@ -47,9 +46,9 @@ with consistent spacing and borders. There is no global panel background.
 
 ## Graphs and bitrate
 
-Panels has separate Thumbnail, Stats, and Graphs controls. All enabled stats,
-including bitrate and replay buffer, appear on a single card. Choose Off, Mini,
-or Full for each graph independently. Both graph sizes can appear together.
+**Panels → Metrics** groups text stats, icons, and graph controls. Full view
+has separate session and performance cards. Choose Off, Mini, or Full for each
+graph independently. Both graph sizes can appear together.
 
 The bitrate graph remains visible when enabled. Active recording and streaming
 outputs share a dynamic scale, with one line per active output. The replay
@@ -66,14 +65,14 @@ Graph controls cover disk space, skipped frames, dropped frames, CPU usage, memo
 usage, time until the recording disk fills, bitrate and replay buffer. Clear
 history clears all of these histories, which are bounded to fifteen minutes.
 
-Appearance separates Colors, Chart line design and Chart detail. Follow OBS
+Panels separates Panel theme, Chart style and Chart detail. Follow OBS
 uses the active OBS palette and disables the separate Appearance selector.
 Switching back to another color preset restores your saved appearance preference.
-lookout uses a translucent glass finish in Light
-mode. Line, filled area, stepped and grid designs can pair with any palette.
-Full info and Minimal control chart labels and axes independently.
-Panel effects separates card opacity from Gaussian backdrop blur. Set Blur
-amount to 0% to turn it off. Adjustable backdrop blur requires Windows 11.
+Limestone, Rosewater, Celadon, Cobalt and Saffron ship with light and dark variants.
+Filled area, Columns and Sample dots can pair with any palette. Columns show
+the highest captured value in each horizontal interval.
+Choose Axes and time or Time only for chart labels.
+Card opacity controls surface transparency.
 
 ## Alerts
 
@@ -86,10 +85,10 @@ free-space value and stays warning while any bytes remain. Zero free bytes is
 critical. Encoder and network alerts activate at their configured thresholds.
 Unavailable storage and stream reconnection are urgent.
 
-Only affected stats and graph cards get alert colors/glow. In thumbnail-only
-mode, a large centered offending icon can identify the issue. Glow colors,
-intensity, spread and speed have live preview controls. Specific alert previews
-do not alter measured values or generate real alerts.
+Alert colors are applied to the affected readings, graph headers, notices,
+and warning indicators. Each theme provides contrasting warning and critical
+defaults. Overrides are saved by theme and light or dark appearance. Previews
+demonstrate the colors without changing measured values or generating real alerts.
 
 Alerts can be retained until dismissed. Dismiss current alerts is available in
 Alerts settings. Otherwise the configured duration applies to all alerts,
@@ -109,28 +108,20 @@ On hide, cards tumble, bounce against each other and the display edges, then
 fade out. Cards stay on the same capture-protected window during transitions.
 The live thumbnail uses its GPU texture on show and retains its final frame
 through the exit. Placement editing and capture-privacy changes take effect
-immediately. Native background blur returns when the cards settle.
+immediately. Desktop hover hiding uses the selected transition on the hovered
+card or on every card, depending on the Hide on hover setting.
 
 ## Native OBS hotkeys
 
-Only these eight plugin actions are exposed, using OBS's built-in dispatcher:
-
-1. Show Panel (persistent)
-2. Hide Panel (alerts override)
-3. Disable Panel (also disables alerts)
-4. Toggle Thumbnail
-5. Toggle Stats
-6. Toggle Show in Recordings/Stream
-7. Cycle Position (Defaults)
-8. Cycle Position (Presets)
-
-The Shortcuts page edits those native bindings directly. Core recording, streaming
-and camera output shortcuts are not exposed or changed.
+The Shortcuts page edits lookout’s native OBS bindings directly. It includes
+show, hide and toggle actions, panel detail and visibility, thumbnail and volume
+controls, capture visibility, layout cycling and editing, alert dismissal, and
+opening settings. Existing lookout hotkey IDs retain their assignments.
 
 ## Capture and game compatibility
 
 **Include in recordings and streams** is off by default. Private mode applies
-Windows capture exclusion to lookout’s panel and blur windows. lookout leaves OBS
+Windows capture exclusion to lookout’s panel window. lookout leaves OBS
 sources, scenes, and capture methods as configured. Private panels pause when a
 visible Display Capture source uses Automatic or Legacy (DXGI), or when Windows
 cannot verify exclusion. Windows 10 2004+ is required for exclusion.
@@ -142,11 +133,11 @@ and live thumbnail transfers until the desktop overlay can resume.
 
 ## About and artwork
 
-About shows the build version and links to GitHub Releases for downloads and release notes.
+About contains the lookout mark, build version, patch notes, and update controls.
 
 ## Build, installation and QA
 
-Close OBS and run **install-lookout-1.0.0-rc.2.exe**. Start OBS, then open
+Close OBS and run `install-lookout-<version>.exe`. Start OBS, then open
 **Docks > lookout**. The installer verifies and replaces only the lookout plugin
 folder. Saved settings, hotkeys, presets, and the separate Recording Folder dock
 stay in place. There is no separate Qt installation or download on first run.
@@ -166,6 +157,23 @@ cmake --build build-quick --config RelWithDebInfo
 
 Use `installer/package.ps1` with CMake, the private Qt SDK, Visual C++ runtime
 directory and Qt license directory to produce the installer and portable ZIP.
+The setup window follows the Windows light or dark theme. It waits for OBS to
+close before proceeding and reports the installer's file checks, staging and
+replacement steps.
+
+Run the packaged installer with `--preview-dir <folder>` to capture the native
+installer client and its controls in a hidden window. It covers install, update,
+OBS still open, waiting, progress, completion and error in both themes at 100%
+and 150% scale. The `motion` subfolder captures outgoing and incoming page
+content, progress message changes, the progress highlight and reduced motion.
+Use `--verify` to check the embedded package without installing it.
+
+Run `tests/verify-installer.ps1` with the installer, its matching portable ZIP,
+and a report directory for hidden setup captures, argument validation, and payload
+verification. Pass a previous portable ZIP as `-PreviousPackage` to also test
+fresh installation and replacement in isolated directories. The deployment
+checks require OBS to be closed.
+
 The private QML window uses the OBS Direct3D 11 adapter and a shared GPU texture
 for the live thumbnail. The dock, OBS hotkeys and telemetry stay native. Settings and charts use Qt Quick.
 
@@ -177,6 +185,7 @@ directories above:
 ./tests/verify.ps1 -Scope Quick  # QML settings, overlay rendering, transitions, and updater
 ./tests/verify.ps1 -Scope Native # OBS integration, placement, and telemetry
 ./tests/verify.ps1 -Scope Quick -Snapshots  # Save sample settings and overlay images
+./tests/verify.ps1 -Scope All -Snapshots    # Also capture all production panel themes
 ```
 
 Routine QA uses Qt's screenless platform. You can leave OBS open, and the tests
@@ -185,17 +194,21 @@ actual QML settings and overlay with sample data, checks rendered pixels and
 card visibility, and fails on runtime warnings. It uses a thumbnail placeholder
 in the sample scene. Each run writes JUnit reports to `build/qa/`. With
 `-Snapshots`, the same folder contains PNGs rendered from the fixtures for
-visual review.
+visual review, including both themes at wide and compact widths. See
+[`docs/visual-design-qa.md`](docs/visual-design-qa.md) for the design review matrix.
 
-After packaging changes to the live GPU thumbnail, capture exclusion, desktop
-blur, or Windows input and focus, use
+After packaging changes to the live GPU thumbnail, capture exclusion, or Windows input and focus, use
 `./tests/verify.ps1 -Scope Desktop -AllowDesktopInteraction` when the desktop
 is free. This isolates OBS in a test harness but uses Windows capture and
 desktop input. It saves evidence under `build/desktop-qa/`. Game compatibility
 and live streaming remain environment-specific checks.
 
-Panel-style QA covers 270 style/mode/width/scale combinations under simulated
+Panel-style QA covers 180 theme/mode/width/scale combinations under simulated
 OBS global font/text rules, plus gradient contrast, rounded alpha and opacity.
 QML panels receive an explicit palette, and dock and settings controls keep their
 native OBS styling. Presentation controls never change the master visibility setting. Older
 format, icon and graph preferences migrate to the unified controls.
+
+## Backlog
+
+- [x] Add a Volume Levels panel that shows live audio levels for selected OBS mixer sources.

@@ -1,55 +1,94 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "panel-visuals.hpp"
+#include <QMap>
 #include <QPainterPath>
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 namespace LookoutVisuals {
+namespace {
+struct Tone {const char *top,*bottom,*text,*muted,*edge,*accent,*secondary,*warning,*critical;};
+struct Theme {const char *id,*name;Tone light,dark;};
+
+constexpr Theme themes[]{
+ {"obs","Follow OBS",
+  {"#f6f8f9","#f6f8f9","#233138","#435765","#a5b2ba","#356aab","#96540e","#875009","#a62b45"},
+  {"#15191e","#15191e","#f3f6fa","#b4c0cc","#39434d","#98bbeb","#f4b273","#f9d393","#ff99aa"}},
+ {"limestone","Limestone",
+  {"#faf8f0","#ece8da","#282720","#514f45","#a29f87","#61604e","#784d60","#745009","#9b293a"},
+  {"#292824","#1b1b19","#f7f1dd","#ccc5b5","#6f6a60","#ded5a4","#f5aebd","#f0ce76","#ffabb2"}},
+ {"rosewater","Rosewater",
+  {"#fff3f0","#f5e3de","#431f22","#734a50","#c28b94","#943848","#3a616e","#774811","#9f2634"},
+  {"#3b202d","#261721","#ffe9e3","#e2b8bf","#936071","#ffadc1","#a1d8d5","#f8ce86","#ffb0a0"}},
+ {"celadon","Celadon",
+  {"#edf6dc","#dcebd0","#223322","#425b42","#87a076","#356744","#6e4c79","#6a4c09","#982f51"},
+  {"#1b3325","#10231e","#ebfae3","#b3cfb2","#507f61","#a5e1ab","#deb5f3","#f3d179","#ffacc0"}},
+ {"cobalt","Cobalt",
+  {"#edf1ff","#dce6ff","#182744","#435880","#829bd4","#244eb4","#8c365d","#775009","#a22c48"},
+  {"#1f3264","#101c43","#f0f4ff","#bdc9eb","#5979c4","#a5c5ff","#ffc099","#ffdb82","#ffacc5"}},
+ {"saffron","Saffron",
+  {"#fff3cc","#f5e4a7","#37280c","#615122","#b39757","#81570c","#425f79","#6c4908","#932a44"},
+  {"#3a2c13","#241c13","#fff1cf","#e2ca9b","#917844","#ffda76","#a9cbe8","#ffcea3","#ffa8b6"}},
+ {"monochrome","Black & White",
+  {"#ffffff","#ffffff","#151515","#575757","#b8b8b8","#242424","#686868","#754900","#a12636"},
+  {"#121212","#121212","#f5f5f5","#bcbcbc","#464646","#f2f2f2","#a0a0a0","#ffc86a","#ff929d"}}
+};
+}
+QStringList themeIds(){
+ QStringList ids;
+ for(const auto &theme:themes)ids.append(QString::fromLatin1(theme.id));
+ return ids;
+}
+QStringList themeNames(){
+ QStringList names;
+ for(const auto &theme:themes)names.append(QString::fromLatin1(theme.name));
+ return names;
+}
+QString themeId(const QString &saved,int legacyIndex){
+ if(themeIds().contains(saved))return saved;
+ static const QMap<QString,QString> retired{
+  {"graphite","limestone"},{"layered","rosewater"},{"minimal","celadon"},
+  {"studio","cobalt"},{"signal","saffron"},{"orchid","rosewater"}
+ };
+ if(!saved.isEmpty())return retired.value(saved,QStringLiteral("obs"));
+ static const QStringList legacy{"obs","obs","rosewater","saffron","cobalt","rosewater","saffron","celadon","cobalt"};
+ return legacy.value(legacyIndex,QStringLiteral("obs"));
+}
+QStringList chartStyleIds(){return {"area","columns","dots"};}
+QStringList chartStyleNames(){return {"Filled area","Columns","Sample dots"};}
+QString chartStyleId(const QString &saved){
+ if(chartStyleIds().contains(saved))return saved;
+ return saved=="stepped"?QStringLiteral("columns"):QStringLiteral("area");
+}
+QPalette overlayTheme(const QString &id,bool dark){
+ const auto match=std::find_if(std::begin(themes),std::end(themes),[&](const Theme &theme){return id==QLatin1String(theme.id);});
+ const auto &theme=match!=std::end(themes)?*match:themes[0];
+ const auto &tone=dark?theme.dark:theme.light;
+ QPalette palette;
+ palette.setColor(QPalette::Window,QColor(tone.top));
+ palette.setColor(QPalette::Base,QColor(tone.bottom));
+ palette.setColor(QPalette::WindowText,QColor(tone.text));
+ palette.setColor(QPalette::Text,QColor(tone.text));
+ palette.setColor(QPalette::PlaceholderText,QColor(tone.muted));
+ palette.setColor(QPalette::Mid,QColor(tone.edge));
+ palette.setColor(QPalette::Highlight,QColor(tone.accent));
+ palette.setColor(QPalette::BrightText,QColor(tone.secondary));
+ palette.setColor(QPalette::Link,QColor(tone.warning));
+ palette.setColor(QPalette::LinkVisited,QColor(tone.critical));
+ return palette;
+}
 QPalette panelPalette(const QPalette &native,int design,bool dark){
- design=std::clamp(design,0,8);if(!design)return native;QPalette result=native;
- const char *tops[]={"","#353747","#393344","#242232","#49414f","#284459","#102018","#f6f7fa"};
- const char *bottoms[]={"","#242132","#242132","#11101b","#292630","#172437","#102018","#e3e7ed"};
- const QColor top=design==8?QColor(dark?"#3c2134":"#faf6ee"):QColor(tops[design]);
- const QColor bottom=design==8?QColor(dark?"#211923":"#f3ece1"):QColor(bottoms[design]);
- const QColor text=design==8?QColor(dark?"#fff0cf":"#171820"):QColor(design==7?"#253040":design==6?"#b0ecc4":"#eae8f5");
- const QColor muted=design==8?QColor(dark?"#c1a7b1":"#6b5d61"):QColor(design==7?"#586270":design==6?"#78a08a":"#bcb8ca");
- result.setColor(QPalette::Window,top);result.setColor(QPalette::Base,bottom);result.setColor(QPalette::WindowText,text);result.setColor(QPalette::Text,text);result.setColor(QPalette::PlaceholderText,muted);
- result.setColor(QPalette::Mid,QColor(design==8?(dark?"#9a6679":"#b5a49b"):design==7?"#aeb9c7":design==6?"#365b47":design==2?"#a35370":design==3?"#318097":"#777086"));
- result.setColor(QPalette::Highlight,QColor(design==8?(dark?"#ff7266":"#ae3545"):design==7?"#486582":design==6?"#80edac":"#c891ed"));return result;
+ return design==0?native:overlayTheme(themeIds().value(design,QStringLiteral("obs")),dark);
 }
 void paintCardSurface(QPainter &painter,const QRectF &card,const QPalette &palette,int design,double opacity){
- design=std::clamp(design,0,8);opacity=std::clamp(opacity,0.0,1.0);const auto colors=panelPalette(palette,design,palette.color(QPalette::Window).lightness()<128);painter.save();painter.setRenderHint(QPainter::Antialiasing);painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
- QColor top=colors.color(QPalette::Window),bottom=design?colors.color(QPalette::Base):top;top.setAlphaF(opacity);bottom.setAlphaF(opacity);
+ opacity=std::clamp(opacity,0.0,1.0);painter.save();painter.setRenderHint(QPainter::Antialiasing);painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
+ QColor top=palette.color(QPalette::Window),bottom=design?palette.color(QPalette::Base):top;top.setAlphaF(opacity);bottom.setAlphaF(opacity);
  QLinearGradient surface(card.topLeft(),card.bottomLeft());surface.setColorAt(0,top);surface.setColorAt(1,bottom);painter.setPen(Qt::NoPen);painter.setBrush(surface);painter.drawRoundedRect(card,PanelRadius,PanelRadius);
- QColor edge=colors.color(QPalette::Mid);edge.setAlphaF(opacity*(design==8?.7:.55));painter.setPen(QPen(edge,BorderWidth));painter.setBrush(Qt::NoBrush);painter.drawRoundedRect(card.adjusted(.5,.5,-.5,-.5),PanelRadius,PanelRadius);painter.restore();
+ QColor edge=palette.color(QPalette::Mid);edge.setAlphaF(opacity*.55);painter.setPen(QPen(edge,BorderWidth));painter.setBrush(Qt::NoBrush);painter.drawRoundedRect(card.adjusted(.5,.5,-.5,-.5),PanelRadius,PanelRadius);painter.restore();
 }
 void roundWidget(QWidget *widget,int radius){
  if(widget->size().isEmpty())return;
  QPainterPath shape;shape.addRoundedRect(QRectF(widget->rect()),radius,radius);
  const QRegion mask(shape.toFillPolygon().toPolygon());if(widget->mask()!=mask)widget->setMask(mask);
-}
-void paintGlow(QPainter &painter,const QRectF &panel,const QColor &base,double pulse,double intensity,double spread){
- pulse=std::clamp(pulse,0.0,1.0);intensity=std::clamp(intensity,0.0,2.0);spread=std::clamp(spread,4.0,64.0);
- if(pulse<=0 || intensity<=0)return;
- const double reach=spread*(0.12+0.88*pulse);
- QPainterPath interior;interior.addRoundedRect(panel,PanelRadius,PanelRadius);
- QPainterPath outside;outside.addRect(panel.adjusted(-spread-2,-spread-2,spread+2,spread+2));
- painter.save();painter.setRenderHint(QPainter::Antialiasing);painter.setClipPath(outside.subtracted(interior),Qt::IntersectClip);painter.setBrush(Qt::NoBrush);
- // Linear edge fields and radial corner fields meet at the same tangent and
- // use identical falloff, avoiding both stroke banding and rectangular seams.
- const double radius=std::min({double(PanelRadius),panel.width()/2,panel.height()/2});
- const double alpha=std::clamp(0.64*intensity*pulse,0.0,1.0);
- auto at=[&](double distance){QColor color=base;color.setAlphaF(alpha*std::pow(1-distance,2));return color;};
- auto edge=[&](const QRectF &rect,const QPointF &start,const QPointF &end){QLinearGradient gradient(start,end);for(int i=0;i<=16;++i)gradient.setColorAt(i/16.0,at(i/16.0));painter.fillRect(rect,gradient);};
- edge(QRectF(panel.left()+radius,panel.top()-reach,panel.width()-2*radius,reach),QPointF(0,panel.top()),QPointF(0,panel.top()-reach));
- edge(QRectF(panel.left()+radius,panel.bottom(),panel.width()-2*radius,reach),QPointF(0,panel.bottom()),QPointF(0,panel.bottom()+reach));
- edge(QRectF(panel.left()-reach,panel.top()+radius,reach,panel.height()-2*radius),QPointF(panel.left(),0),QPointF(panel.left()-reach,0));
- edge(QRectF(panel.right(),panel.top()+radius,reach,panel.height()-2*radius),QPointF(panel.right(),0),QPointF(panel.right()+reach,0));
- auto corner=[&](const QPointF &center,const QRectF &rect){QRadialGradient gradient(center,radius+reach);gradient.setColorAt(0,at(0));for(int i=0;i<=16;++i)gradient.setColorAt((radius+reach*i/16.0)/(radius+reach),at(i/16.0));painter.fillRect(rect,gradient);};
- const double extent=radius+reach;
- corner(QPointF(panel.left()+radius,panel.top()+radius),QRectF(panel.left()-reach,panel.top()-reach,extent,extent));
- corner(QPointF(panel.right()-radius,panel.top()+radius),QRectF(panel.right()-radius,panel.top()-reach,extent,extent));
- corner(QPointF(panel.left()+radius,panel.bottom()-radius),QRectF(panel.left()-reach,panel.bottom()-radius,extent,extent));
- corner(QPointF(panel.right()-radius,panel.bottom()-radius),QRectF(panel.right()-radius,panel.bottom()-radius,extent,extent));
- painter.restore();
 }
 }

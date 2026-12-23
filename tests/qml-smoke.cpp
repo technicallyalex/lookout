@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "glyph-provider.hpp"
 #include "shared-preview.hpp"
+#include <QDir>
+#include <QFile>
+#include <QJsonDocument>
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQuickItemGrabResult>
@@ -30,7 +33,12 @@ public slots:
  {
   engine->addImageProvider("glyph", new Glyphs);
   engine->rootContext()->setContextProperty("qaImage", this);
-  engine->rootContext()->setContextProperty("snapshotDirectory", qEnvironmentVariable("LOOKOUT_QA_SNAPSHOTS"));
+  const auto snapshotDirectory=qEnvironmentVariable("LOOKOUT_QA_SNAPSHOTS");
+  engine->rootContext()->setContextProperty("snapshotDirectory",snapshotDirectory);
+  QFile paletteFixtures(QDir(snapshotDirectory).filePath("panel-theme-fixtures.json"));
+  const auto themes=!snapshotDirectory.isEmpty() && paletteFixtures.open(QIODevice::ReadOnly)
+   ?QJsonDocument::fromJson(paletteFixtures.readAll()).toVariant():QVariant(QVariantList{});
+  engine->rootContext()->setContextProperty("panelThemeFixtures",themes);
  }
 };
 

@@ -15,12 +15,13 @@ An OBS plugin with customizable overlays to show the Preview, statics, graphs, a
 
 ## Features
 
-- **Live OBS thumbnail.** See what OBS is sending to your recording or stream. Show the thumbnail alongside any display mode and place it above, below, or beside your metrics.
-- **Stats, graphs, and compact icons.** Track recording, streaming, virtual camera, OBS CPU and memory usage, available disk space, estimated time until the recording drive fills, skipped frames due to encoding lag, dropped frames over the network, bitrate, and estimated replay buffer fill. Text stats share one card. Set icons and graphs independently to On, Active, or Off, and choose Off, Mini, or Full for each graph.
+- **Live OBS thumbnail.** See what OBS is sending to your recording or stream in Full or Minimal view. Place the thumbnail above, below, or beside your metrics.
+- **Stats, graphs, and compact icons.** Keep recording, streaming, disk and other session readings together, with CPU, memory and frame health in a separate performance card. Set icons and graphs independently to On, Active, or Off, and choose Off, Mini, or Full for each graph.
+- **Volume levels.** Choose the OBS audio sources to monitor and show an optional color-coded dB scale in Full view.
 - **Automatic alerts.** Get a warning when free space on the recording drive reaches your chosen percentage and a critical alert when the drive is full. lookout also monitors encoding lag and stream connection issues, and clears problem alerts when conditions recover.
-- **Make it fit your setup.** Move and resize cards, snap them to each other or the screen edges, and save layouts as presets. Follow your OBS theme or pick a color palette, then adjust chart styles, opacity, and blur. Pick Instant, Fade, Flash, Slide, Blur, or Fall for show and hide transitions. In Fall mode, cards bounce off each other and the display edges as they exit.
-- **Control it from OBS.** Customize the dock with icons or labeled buttons to show or hide panels, cycle positions and presets, or change the display mode. Assign lookout shortcuts through OBS’s built-in hotkey system.
-- **Arrange panels and fade hovered cards.** Drag the panel order list to arrange stats, alerts, icons, graphs, and the thumbnail. On the desktop, optionally fade the card under the mouse along with its glow and blur.
+- **Make it fit your setup.** Move and resize cards, snap them to each other or the screen edges, and save layouts as presets. Choose a neutral, pastel, or vibrant panel theme and adjust chart styles and opacity. Pick Instant, Fade, Flash, Slide, Blur, or Fall for show and hide transitions. In Fall mode, the panel group bounces off the display edges as it exits.
+- **Control it from OBS.** See overlay status in the dock, customize its buttons to show or hide panels and cycle positions or presets, and assign shortcuts through OBS’s hotkey system.
+- **Arrange and hide panels.** Drag the panel order list to arrange stats, alerts, icons, graphs, and the thumbnail. On the desktop, **Hide on hover** can hide the hovered panel or all panels using the selected transition.
 - **Update from settings.** Check for new releases in About, read the patch notes, and download a verified installer that runs after OBS closes.
 - **Designed for low overhead.** The thumbnail uses a shared GPU texture and pauses live frame transfers when hidden. The overlay runs outside the game process.
 
@@ -29,11 +30,15 @@ An OBS plugin with customizable overlays to show the Preview, statics, graphs, a
 
 **Panels** lets you choose which stats and icons to show and set each graph to Off, Mini, or Full. Set **Icons** and **Show graphs** independently to **On**, **Active**, or **Off**. Active follows the related OBS output, and Off keeps your individual selections for later.
 
-![Panels settings with thumbnail controls, individual stat toggles, and graph size selectors](docs/images/panel-settings.png)
+![Panels settings with individual stat toggles, graph sizes, and chart options](docs/images/panel-settings.png)
 
-**Panels → Panel appearance** controls colors, theme, opacity, and blur. Chart detail and line style are under **Panels → Graphs**, and transitions are under **Overlay**.
+**Panels → View** controls the panel theme, light or dark appearance, and card opacity. The settings window follows the selected palette, including its title bar on Windows 11. Choose a chart style, labels, and time range under **Panels → Metrics**. Find thumbnail placement and volume sources under **Panels → Sources**.
 
-**Alerts** lets you set the recording drive’s low-space percentage, choose which alerts to show, and preview them. Adjust the pulse and colors under **Alerts → Glow Settings**.
+**Panel detail** defaults to **Full**, which uses your chosen thumbnail, stats, graphs, and volume meters. **Minimal** combines recording status, recording disk space, and the first selected OBS mixer source in one strip, with a live thumbnail if enabled. **Icons** shows the same readings visually and marks active alerts with a warning symbol. Full keeps its panel selections when you switch views.
+
+**Alerts** lets you set the recording drive’s low-space percentage, choose which alerts to show, and preview them. Every theme supplies warning and critical text and indicator colors. Use **Alerts → Alert colors** to customize or restore them for the current theme and appearance.
+
+![Alert settings with recording drive thresholds and alert preview controls](docs/images/alert-settings.png)
 
 </details>
 
@@ -55,10 +60,10 @@ Use the installer when upgrading from Release Candidate 1. It replaces the earli
 ## Use
 
 1. Open **Tools → lookout Settings** to choose what to show and when.
-2. Open **Docks → lookout** for quick access to the panel controls.
-3. In **Placement**, turn on **Edit panel placement** to drag or resize the cards. Save the layout as a preset if you want to switch back to it later.
+2. Open **Docks → lookout** to toggle the panels or open settings. Add more dock buttons under **Controls → Dock buttons**.
+3. In **Overlay → Placement**, turn on **Edit panel placement** to drag or resize the cards. Save the layout as a preset if you want to switch back to it later.
 
-**Overlay missing in-game?** Try borderless fullscreen first. If you use OBS Display Capture, see [Game and capture compatibility](#game-and-capture-compatibility) for the capture methods that can hide the overlay.
+**Overlay missing in-game?** When lookout has panels to show but cannot display them, hover over its warning icon in the Windows notification area for the reason. Try borderless fullscreen first. If you use OBS Display Capture, see [Game and capture compatibility](#game-and-capture-compatibility) for the capture methods that can hide the overlay.
 
 ## Updates
 
@@ -74,6 +79,6 @@ Use **borderless fullscreen** for the most reliable overlay visibility. Games se
 
 Capture exclusion requires Windows 10 version 2004 or later. [Microsoft’s capture exclusion documentation](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowdisplayaffinity)
 
-Background blur requires Windows 11. The live thumbnail uses Direct3D 11.
+The live thumbnail uses Direct3D 11.
 
 See [Development](DEVELOPMENT.md) for build and test instructions.

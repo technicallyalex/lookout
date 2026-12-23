@@ -1,1 +1,30 @@
-<RCC><qresource prefix="/quick"><file>Main.qml</file><file>Graph.qml</file><file>Glyph.qml</file><file>Settings.qml</file><file>UpdateSettings.qml</file><file>DockSettings.qml</file><file>BrandMark.qml</file><file alias="cycle.png">../data/branding/lookout-cycle.png</file><file alias="release-notes.md">../data/release-notes.md</file><file>SettingsField.qml</file><file>SettingsSwitch.qml</file></qresource></RCC>
+<RCC><qresource prefix="/quick"><file>Main.qml</file><file>CompactPanel.qml</file><file>Graph.qml</file><file>Glyph.qml</file><file>Settings.qml</file><file>PanelSettingsPreview.qml</file><file>Chrome.js</file><file>ChromeButton.qml</file><file>ChromeCombo.qml</file><file>ChoiceStrip.qml</file><file>ChromeInput.qml</file><file>ChromeNumber.qml</file><file>UpdateSettings.qml</file><file>DockSettings.qml</file><file>BrandMark.qml</file><file alias="cycle.png">../data/branding/lookout-cycle.png</file><file alias="release-notes.md">../data/release-notes.md</file><file>SettingsField.qml</file><file>SettingsSwitch.qml</file>    <file>SettingsIcons.js</file>
+    <file>settings-icons/anchor.svg</file>
+    <file>settings-icons/chevron.svg</file>
+    <file>settings-icons/audio-levels.svg</file>
+    <file>settings-icons/clock.svg</file>
+    <file>settings-icons/contrast.svg</file>
+    <file>settings-icons/critical.svg</file>
+    <file>settings-icons/display.svg</file>
+    <file>settings-icons/dock.svg</file>
+    <file>settings-icons/height.svg</file>
+    <file>settings-icons/info.svg</file>
+    <file>settings-icons/lock.svg</file>
+    <file>settings-icons/magnet.svg</file>
+    <file>settings-icons/motion.svg</file>
+    <file>settings-icons/move.svg</file>
+    <file>settings-icons/opacity.svg</file>
+    <file>settings-icons/palette.svg</file>
+    <file>settings-icons/plus.svg</file>
+    <file>settings-icons/resize.svg</file>
+    <file>settings-icons/ruler.svg</file>
+    <file>settings-icons/save.svg</file>
+    <file>settings-icons/sliders.svg</file>
+    <file>settings-icons/spacing.svg</file>
+    <file>settings-icons/stop.svg</file>
+    <file>settings-icons/trash.svg</file>
+    <file>settings-icons/undo.svg</file>
+    <file>settings-icons/update.svg</file>
+    <file>settings-icons/warning.svg</file>
+    <file>settings-icons/width.svg</file>
+</qresource></RCC>

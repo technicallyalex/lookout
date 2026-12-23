@@ -4,11 +4,12 @@ import Lookout 1.0
 
 Item {
     id: root
-    property var s: controller.scene
-    readonly property var motion: controller.motion
-    property real pulse: 0
+    property var panelController: controller
+    property var s: panelController.scene
+    readonly property var motion: panelController.motion
     readonly property color ink: s.text || "white"
-    readonly property real fontPx: s.fontPx || 14
+    readonly property real fontPx: s.fontPx || 13
+    readonly property color secondary: s.muted || (s.dark ? "#b4c0cc" : "#435765")
     readonly property real cardOpacity: Math.max(s.edit ? .035 : 0, s.opacity === undefined ? 1 : s.opacity)
     ListModel { id: cardsModel }
     // Keep delegates (especially the live GPU texture) alive across samples.
@@ -26,23 +27,8 @@ Item {
     }
     onSChanged: syncCards()
     Component.onCompleted: syncCards()
-    NumberAnimation on pulse {
-        from: 0; to: 1; duration: root.s.glowPeriod || 4000
-        loops: Animation.Infinite
-        running: !!root.s.visible && !!root.s.glow
-    }
-    readonly property real breath: 0.08 + 0.92 * (0.5 - 0.5 * Math.cos(pulse * Math.PI * 2))
     function asColor(value) { return Qt.tint("transparent", value); }
     function alpha(color, a) { return Qt.rgba(color.r, color.g, color.b, Math.max(0, Math.min(1, a))); }
-    function targeted(c) {
-        if (!s.glow) return false;
-        var targets = s.glowTargets || [];
-        for (var i = 0; i < targets.length; ++i) {
-            var t = targets[i];
-            if (Math.abs(t.x-c.x) < 3 && Math.abs(t.y-c.y) < 3) return true;
-        }
-        return false;
-    }
     Repeater {
         model: cardsModel
         delegate: Item {
@@ -55,46 +41,55 @@ Item {
             x: c.x + origin.x + travel.x
             y: c.y + origin.y + travel.y
             width: c.w; height: c.h
-            property real hoverOpacity: c.hoverHidden ? 0 : 1
-            Behavior on hoverOpacity {
-                enabled: !root.s.edit
-                NumberAnimation { duration: 160; easing.type: Easing.InOutQuad }
-            }
-            onHoverOpacityChanged: controller.setCardHoverOpacity(cardKey, hoverOpacity)
-            opacity: (root.motion.opacity === undefined ? 1 : root.motion.opacity) * hoverOpacity
-            property bool glowing: root.targeted(c)
-            readonly property real cornerRadius: 8
-            Repeater {
-                model: card.glowing ? 32 : 0
-                Rectangle {
-                    required property int index
-                    property real distance: (index + 0.5) / 32 * (root.s.glowSpread || 24) * (0.12 + 0.88 * root.breath)
-                    x: -distance; y: -distance
-                    width: card.width + 2 * distance; height: card.height + 2 * distance
-                    radius: card.cornerRadius + distance
-                    color: "transparent"
-                    border.width: (root.s.glowSpread || 24) / 32 + 0.6
-                    border.color: root.alpha(root.asColor(root.s.glowColor || "#ffd43b"), 0.64 * (root.s.glowIntensity || 0) * root.breath * Math.pow(1-index/32, 2))
-                    antialiasing: true
+            objectName: "overlayCard_" + c.id
+            readonly property string hoverStyle: root.s.transition || "fade"
+            property real hoverProgress: c.hoverHidden && !root.s.edit ? 1 : 0
+            Behavior on hoverProgress {
+                enabled: !root.s.edit && card.hoverStyle !== "instant"
+                NumberAnimation {
+                    duration: card.hoverStyle === "fall" ? 360 : card.hoverStyle === "flash" ? 150 :
+                        card.hoverStyle === "fade" ? 160 : 220
+                    easing.type: card.hoverStyle === "fall" && !card.c.hoverHidden ? Easing.OutBounce : Easing.InOutQuad
                 }
             }
+            readonly property real hoverOpacity: 1 - hoverProgress
+            readonly property real hoverX: hoverStyle === "slide" ?
+                (root.s.right ? 1 : -1) * Math.min(42, width * .35) * hoverProgress : 0
+            readonly property real hoverY: hoverStyle === "fall" ? height * .65 * hoverProgress : 0
+            readonly property real hoverBlur: hoverStyle === "blur" ? hoverProgress : 0
+            readonly property real hoverFlash: hoverStyle === "flash" ? Math.sin(Math.PI * hoverProgress) * .68 : 0
+            opacity: (root.motion.opacity === undefined ? 1 : root.motion.opacity) * hoverOpacity
+            clip: hoverX !== 0 || hoverY !== 0
+            readonly property bool callout: c.type === "alert"
+            readonly property real cornerRadius: callout ? 7 : 8
+            readonly property color alertInk: c.alertColor || (c.critical ? root.s.alertCritical : root.s.alertWarning) || root.ink
+            readonly property color panelSurface: root.s.top || (root.s.dark ? "#15191e" : "#f6f8f9")
+            readonly property color panelBase: root.s.bottom || panelSurface
+            readonly property color surface: callout && !c.neutral ?
+                Qt.tint(panelSurface, root.alpha(alertInk, root.s.dark ? .09 : .07)) : panelSurface
+            readonly property color edge: callout && !c.neutral ?
+                Qt.tint(panelSurface, root.alpha(alertInk, .55)) :
+                root.s.edge || (root.s.dark ? "#39434d" : "#a5b2ba")
             Item {
                 anchors.fill: parent
-                layer.enabled: (root.motion.blur || 0) > 0
+                transform: Translate { x: card.hoverX; y: card.hoverY }
+                layer.enabled: (root.motion.blur || 0) > 0 || card.hoverBlur > 0
                 layer.effect: MultiEffect {
                     blurEnabled: true
                     blurMax: 24
-                    blur: root.motion.blur || 0
+                    blur: Math.max(root.motion.blur || 0, card.hoverBlur)
                 }
                 Rectangle {
                     anchors.fill: parent
                     radius: card.cornerRadius
                     gradient: Gradient {
-                        GradientStop { position: 0; color: root.alpha(root.asColor(root.s.top || "#303030"), root.cardOpacity * (root.s.glass ? .68 : 1)) }
-                        GradientStop { position: 1; color: root.alpha(root.asColor(root.s.bottom || "#303030"), root.cardOpacity * (root.s.glass ? .43 : 1)) }
+                        GradientStop { position: 0; color: root.alpha(card.surface, root.cardOpacity) }
+                        GradientStop { position: 1; color: root.alpha(card.callout && !card.c.neutral ?
+                            Qt.tint(card.panelBase, root.alpha(card.alertInk, root.s.dark ? .09 : .07)) :
+                            card.panelBase, root.cardOpacity) }
                     }
                     border.width: 1
-                    border.color: root.alpha(root.asColor(root.s.edge || "#666666"), root.cardOpacity * (root.s.glass ? .82 : .65))
+                    border.color: root.alpha(card.edge, Math.min(1, root.cardOpacity * 1.2))
                     antialiasing: true
                 }
                 Repeater {
@@ -102,26 +97,46 @@ Item {
                     delegate: Item {
                         required property var modelData
                         property var r: modelData
-                        property color tint: r.flash ? Qt.tint(root.asColor(r.color), root.alpha(root.asColor(r.flashColor), root.breath)) : root.asColor(r.color)
-                        Glyph {
-                            x: parent.r.iconRect.x; y: parent.r.iconRect.y
-                            width: parent.r.iconRect.w; height: parent.r.iconRect.h
-                            role: parent.r.icon; ink: parent.tint; dark: !!root.s.dark
+                        property color tint: r.color || root.ink
+                        readonly property real inset: Math.max(7, 10 * (root.s.scale || 1))
+                        readonly property bool recording: r.icon === "recording"
+                        Rectangle {
+                            visible: parent.recording
+                            x: parent.inset
+                            y: parent.r.nameRect.y + (parent.r.nameRect.h-height)/2
+                            width: Math.max(5, root.fontPx * .54)
+                            height: width
+                            radius: width/2
+                            color: parent.r.recording ? "#fb767a" : root.secondary
+                        }
+                        Rectangle {
+                            visible: parent.r.stat === "storage" && parent.r.nameRect.y > parent.inset + 6
+                            x: parent.inset
+                            y: parent.r.nameRect.y - 2
+                            width: Math.max(0, card.width - 2 * x)
+                            height: 1
+                            color: card.edge
+                            opacity: .65
                         }
                         Text {
-                            x: parent.r.nameRect.x; y: parent.r.nameRect.y
-                            width: parent.r.nameRect.w; height: parent.r.nameRect.h
+                            x: parent.inset + (parent.recording ? root.fontPx + 1 : 0)
+                            y: parent.r.nameRect.y
+                            width: Math.max(0, parent.r.valueRect.x - x - 7); height: parent.r.nameRect.h
                             visible: parent.r.names
-                            text: parent.r.label; color: parent.tint
-                            font.family: root.s.font || "Segoe UI"; font.pixelSize: root.fontPx
+                            text: parent.r.label
+                            color: parent.r.secondary && !parent.r.alert ? root.secondary : parent.tint
+                            font.family: "Segoe UI"
+                            font.pixelSize: root.fontPx * (parent.r.secondary ? .94 : 1)
                             verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight
                         }
                         Text {
                             x: parent.r.valueRect.x; y: parent.r.valueRect.y
-                            width: parent.r.valueRect.w; height: parent.r.valueRect.h
+                            width: Math.max(0, card.width - parent.inset - x); height: parent.r.valueRect.h
                             visible: parent.r.values
                             text: parent.r.value; color: parent.tint
-                            font.family: root.s.font || "Segoe UI"; font.pixelSize: root.fontPx
+                            font.family: "Segoe UI"
+                            font.pixelSize: root.fontPx
+                            font.weight: Font.DemiBold
                             horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight
                         }
                     }
@@ -129,19 +144,157 @@ Item {
                 Loader {
                     anchors.fill: parent
                     active: card.c.type === "chart"
-                    sourceComponent: Graph { model: card.c; scene: root.s; pulse: root.breath }
+                    sourceComponent: Graph { model: card.c; scene: root.s }
+                }
+                Loader {
+                    anchors.fill: parent
+                    active: card.c.type === "summary"
+                    sourceComponent: CompactPanel {
+                        summary: card.c
+                        levels: root.panelController.audioMeterLevels || ({})
+                        scene: root.s
+                    }
+                }
+                Loader {
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    active: card.c.type === "audioLevels"
+                    sourceComponent: Column {
+                        spacing: 4
+                        Item {
+                            width: parent.width
+                            height: meterTitle.implicitHeight
+                            Text {
+                                id: meterTitle
+                                text: "Volume levels"
+                                color: root.ink
+                                font.family: "Segoe UI"
+                                font.pixelSize: root.fontPx
+                                font.weight: Font.DemiBold
+                            }
+                            Text {
+                                anchors.right: parent.right
+                                text: "Peak"
+                                color: root.secondary
+                                font.family: "Segoe UI"
+                                font.pixelSize: root.fontPx * .91
+                            }
+                        }
+                        Repeater {
+                            model: card.c.meters || []
+                            delegate: Column {
+                                id: meter
+                                required property var modelData
+                                readonly property var reading: (root.panelController.audioMeterLevels || ({}))[modelData.id] || modelData
+                                readonly property real db: reading.db === undefined ? -60 : reading.db
+                                width: parent.width
+                                spacing: 2
+                                Text {
+                                    width: Math.max(0, parent.width - level.implicitWidth - 6)
+                                    text: meter.modelData.name
+                                    textFormat: Text.PlainText
+                                    color: root.secondary
+                                    font.family: root.s.font || "Segoe UI"
+                                    font.pixelSize: root.fontPx
+                                    elide: Text.ElideRight
+                                    Text {
+                                        id: level
+                                        x: parent.width + 6
+                                        text: meter.reading.muted ? "Muted" :
+                                            meter.db <= -60 ? "−∞" : Math.round(meter.db) + " dB"
+                                        color: root.ink
+                                        font: parent.font
+                                    }
+                                }
+                                Rectangle {
+                                    objectName: "meterTrack_" + meter.modelData.id
+                                    width: parent.width
+                                    height: 4
+                                    radius: height / 2
+                                    color: root.asColor(root.s.edge || "#666666")
+                                    Rectangle {
+                                        visible: !card.c.showDbScale
+                                        width: parent.width * Math.max(0, Math.min(1, (meter.db + 60) / 60))
+                                        height: parent.height
+                                        radius: height / 2
+                                        color: root.s.dark ? "#62c18a" : "#258151"
+                                    }
+                                    Repeater {
+                                        model: card.c.showDbScale ? [
+                                            {start:-60, end:-20, color:"#38a66a"},
+                                            {start:-20, end:-9, color:"#e5b536"},
+                                            {start:-9, end:0, color:"#e45757"}
+                                        ] : []
+                                        delegate: Rectangle {
+                                            required property var modelData
+                                            x: parent.width * (modelData.start + 60) / 60
+                                            width: parent.width * (modelData.end - modelData.start) / 60
+                                            height: parent.height
+                                            color: root.alpha(root.asColor(modelData.color), .32)
+                                            Rectangle {
+                                                width: parent.width * Math.max(0, Math.min(1,
+                                                    (meter.db - parent.modelData.start) / (parent.modelData.end - parent.modelData.start)))
+                                                height: parent.height
+                                                color: parent.modelData.color
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Item {
+                            id: dbScale
+                            objectName: "volumeDbScale"
+                            visible: !!card.c.showDbScale
+                            width: parent.width
+                            readonly property real labelSize: Math.max(8, root.fontPx * .78)
+                            height: labelSize + 7
+                            Repeater {
+                                model: !dbScale.visible ? [] : dbScale.width >= dbScale.labelSize * 19 ?
+                                    [-60, -40, -20, -9, 0] : [-60, -30, 0]
+                                delegate: Item {
+                                    required property int modelData
+                                    x: Math.min(dbScale.width - 1, dbScale.width * (modelData + 60) / 60)
+                                    Rectangle { width: 1; height: 3; color: root.ink; opacity: .65 }
+                                    Text {
+                                        x: Math.max(-parent.x, Math.min(-width / 2, dbScale.width - parent.x - width))
+                                        y: 4
+                                        text: parent.modelData === 0 ? "0 dB" : "−" + Math.abs(parent.modelData)
+                                        font.family: root.s.font || "Segoe UI"
+                                        font.pixelSize: dbScale.labelSize
+                                        color: root.s.muted || root.ink
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 Text {
-                    anchors.fill: parent; anchors.margins: 8
+                    anchors.fill: parent; anchors.leftMargin: 10; anchors.rightMargin: 10
                     visible: card.c.type === "alert"
                     text: card.c.html || ""; textFormat: Text.RichText
-                    color: root.ink; wrapMode: Text.WordWrap
-                    font.family: root.s.font || "Segoe UI"; font.pixelSize: root.fontPx
+                    color: card.alertInk
+                    wrapMode: Text.WordWrap
+                    verticalAlignment: Text.AlignVCenter
+                    font.family: "Segoe UI"; font.pixelSize: root.fontPx
                 }
                 Loader {
                     anchors.fill: parent
                     active: card.c.type === "thumbnail"
                     sourceComponent: Item {
+                        Rectangle {
+                            anchors.fill: thumbnail
+                            radius: 4
+                            color: root.alpha(root.secondary, .15)
+                            Glyph {
+                                visible: !!card.c.example
+                                anchors.centerIn: parent
+                                width: 27; height: width
+                                role: "thumbnail"
+                                ink: root.secondary
+                                dark: !!root.s.dark
+                            }
+                        }
                         SharedPreview {
                             id: thumbnail
                             objectName: "liveThumbnail"
@@ -154,14 +307,14 @@ Item {
                             onDescriptorChanged: { frameReady = false; failed = false; }
                             onImportFailed: failed = true
                         }
-                        Text { anchors.centerIn: thumbnail; visible: !thumbnail.frameReady; text: thumbnail.failed ? "Thumbnail unavailable" : root.s.texture && root.s.texture.supported === false ? "Thumbnail needs Direct3D 11" : "Waiting for OBS video…"; color: root.s.muted || "#aaaaaa"; font.pixelSize: root.fontPx }
+                        Text { anchors.centerIn: thumbnail; visible: !card.c.example && !thumbnail.frameReady; text: thumbnail.failed ? "Thumbnail unavailable" : root.s.texture && root.s.texture.supported === false ? "Thumbnail needs Direct3D 11" : "Waiting for OBS video…"; color: root.s.muted || "#aaaaaa"; font.pixelSize: root.fontPx }
                         Rectangle {
                             anchors.centerIn: thumbnail
                             width: Math.min(thumbnail.width, thumbnail.height)*0.5
                             height: width; radius: width/2
                             color: "#99000000"
                             visible: !!card.c.alertIcon
-                            Glyph { anchors.fill: parent; anchors.margins: parent.width*0.18; role: card.c.alertRole || "storage"; ink: root.asColor(card.c.alertColor || root.s.glowColor || "#ffd43b"); dark: true }
+                            Glyph { anchors.fill: parent; anchors.margins: parent.width*0.18; role: card.c.alertRole || "storage"; ink: root.asColor(card.c.alertColor || root.s.alertWarning || "#ffd43b"); dark: true }
                         }
                     }
                 }
@@ -187,7 +340,7 @@ Item {
                     anchors.fill: parent
                     radius: card.cornerRadius
                     color: root.s.dark ? "#edf5ff" : "#ffffff"
-                    opacity: root.motion.flash || 0
+                    opacity: Math.max(root.motion.flash || 0, card.hoverFlash)
                     visible: opacity > 0
                     antialiasing: true
                 }
@@ -198,7 +351,7 @@ Item {
                 acceptedButtons: Qt.LeftButton
                 hoverEnabled: enabled
                 cursorShape: Qt.SizeAllCursor
-                onPressed: controller.beginTransform(card.c.id, false)
+                onPressed: root.panelController.beginTransform(card.c.id, false)
             }
             MouseArea {
                 anchors.right: parent.right; anchors.bottom: parent.bottom
@@ -207,7 +360,7 @@ Item {
                 acceptedButtons: Qt.LeftButton
                 hoverEnabled: true
                 cursorShape: root.s.independent && card.c.id !== "thumbnail" ? Qt.SizeHorCursor : Qt.SizeFDiagCursor
-                onPressed: controller.beginTransform(card.c.id, true)
+                onPressed: root.panelController.beginTransform(card.c.id, true)
                 Rectangle {
                     anchors.right: parent.right; anchors.bottom: parent.bottom
                     anchors.margins: 4

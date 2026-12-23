@@ -1,21 +1,22 @@
 import QtQuick
 import QtQuick.Controls
+import "Chrome.js" as Chrome
 
 Switch {
     id: control
-    required property bool dark
+    readonly property var chrome: Chrome.forControl(control)
     implicitWidth: implicitIndicatorWidth + leftPadding + rightPadding
     rightPadding: 0
 
     indicator: Rectangle {
         id: track
-        implicitWidth: 40
-        implicitHeight: 22
+        implicitWidth: 33
+        implicitHeight: 18
         x: control.leftPadding + (control.availableWidth - width) / 2
         y: control.topPadding + (control.availableHeight - height) / 2
         radius: height / 2
-        color: control.checked ? control.palette.highlight :
-            Qt.tint(control.palette.window, control.dark ? "#42ffffff" : "#61000000")
+        color: control.checked ? control.chrome.switchOn : control.chrome.switchOff
+        border.color: control.checked ? control.chrome.switchOn : control.chrome.edge
         opacity: control.enabled ? 1 : 0.5
 
         Rectangle {
@@ -23,7 +24,8 @@ Switch {
             anchors.margins: -3
             visible: control.visualFocus
             color: "transparent"
-            border.color: control.palette.highlight
+            border.color: control.chrome.focus
+            border.width: 2
             radius: height / 2
         }
         Rectangle {
@@ -32,8 +34,7 @@ Switch {
             x: 3 + control.visualPosition * (track.width - width - 6)
             anchors.verticalCenter: parent.verticalCenter
             radius: width / 2
-            color: "#ffffff"
-            border.color: "#26000000"
+            color: control.checked ? control.chrome.switchThumb : control.chrome.muted
             Behavior on x {
                 enabled: !control.pressed
                 NumberAnimation { duration: 120; easing.type: Easing.OutCubic }

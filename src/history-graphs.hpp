@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
 #include "stat-labels.hpp"
+#include "chart-style.hpp"
 #include <QWidget>
 #include <QColor>
 #include <QIcon>
@@ -23,15 +24,17 @@ public:
  void append(Sample sample);
  void clearHistory();
  void configure(int seconds,const std::array<bool,Count> &selected,const std::array<double,Count> &thresholds);
- void setAppearance(int preset);
+ void setChartStyle(ChartStyle style);
  void setCompactMetrics(const std::array<bool,Count> &compact);
  bool compact(int metric=0) const {return compact_[metric];}
  void setMetricIcons(const std::array<QIcon,Count> &icons);
  void setHistorySource(const HistoryGraphs *source);
  QVector<QRectF> cardRects() const;
  QRectF metricRect(int metric) const;
- int appearance() const {return appearance_;}
+ ChartStyle chartStyle() const {return style_;}
  static QPainterPath curve(const QVector<QPointF> &points,bool smooth);
+ static void paintSeries(QPainter &p,const QRectF &plot,const QVector<QVector<QPointF>> &segments,
+     ChartStyle style,QColor ink,QColor surface,bool mini,bool hasCurrent,int series=0,int seriesCount=1);
  size_t sampleCount() const {return samples().size();}
  const std::deque<Sample> &samples() const {return source_?source_->samples():history_;}
  QSize sizeHint() const override {return {360,heightForWidth(360)};}
@@ -48,7 +51,7 @@ private:
  QMetaObject::Connection sourceConnection_;
  std::deque<Sample> history_;
  int seconds_=60;
- int appearance_=1;
+ ChartStyle style_=ChartStyle::Area;
  std::array<bool,Count> compact_{};
  std::array<QIcon,Count> metricIcons_;
  std::array<bool,Count> selected_={true,true,true};

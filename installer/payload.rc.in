@@ -2,3 +2,9 @@
 // Script SHA-256: @SCRIPT_HASH@
 101 RCDATA "@LOOKOUT_PAYLOAD@"
 102 RCDATA "@CMAKE_CURRENT_SOURCE_DIR@/install.ps1"
+201 ICON "@CMAKE_CURRENT_SOURCE_DIR@/../data/branding/lookout.ico"
+202 RCDATA "@CMAKE_CURRENT_SOURCE_DIR@/../data/branding/lookout-wordmark-light.png"
+203 RCDATA "@CMAKE_CURRENT_SOURCE_DIR@/../data/branding/lookout-wordmark-dark.png"
+204 RCDATA "@CMAKE_CURRENT_SOURCE_DIR@/mark-light.png"
+205 RCDATA "@CMAKE_CURRENT_SOURCE_DIR@/mark-dark.png"
+1 24 "@CMAKE_CURRENT_SOURCE_DIR@/setup.manifest"

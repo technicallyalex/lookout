@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "lookout.hpp"
+#include "audio-levels.hpp"
 #include "settings-migration.hpp"
 #include "panel-visuals.hpp"
 #include "lookout-brand.hpp"
@@ -21,6 +22,7 @@
 #include <QLineEdit>
 #include <QKeyEvent>
 #include <QScreen>
+#include <QSystemTrayIcon>
 #include <QMenu>
 #include <QMouseEvent>
 #ifdef _WIN32
@@ -91,37 +93,42 @@ struct LookoutTestAccess {
    checkState(!card.toObject()["graphs"].toBool(),"saved Readings mode starts without graph plots");
   format(dock,1);dock.refreshPanel();wait(350);
   const QStringList metrics{"recording","storage","streaming","encoder","camera","network","cpu","memory","disk-time","bitrate","replay"};
-  auto statsCard=[&]{
+  auto statsCard=[&](const char *id="stats"){
    for(const auto &entry:dock.quick_->snapshot()["cards"].toArray())
-    if(entry.toObject()["id"]=="stats")return entry.toObject();
+    if(entry.toObject()["id"]==id)return entry.toObject();
    return QJsonObject{};
   };
   auto checkReadings=[&](int count){
-   const auto card=statsCard();
-   const auto rows=card["rows"].toArray();
-   checkState(rows.size()==count,"quick readings card contains each enabled metric");
-   int previousBottom=0;
-   for(const auto &row:rows){
-    const auto name=row.toObject()["nameRect"].toObject();
-    const int y=name["y"].toInt(),height=name["h"].toInt();
-    if(y<previousBottom || height<1 || y+height>card["h"].toInt())
-     std::fprintf(stderr,"Readings layout: %d rows, card height %d (hint %d, info %d, badge %d), row y=%d height=%d previous bottom=%d\n",
-                  count,card["h"].toInt(),dock.statsLayout_->sizeHint().height(),dock.information_->height(),dock.badge_->height(),y,height,previousBottom);
-    checkState(y>=previousBottom && height>0 && y+height<=card["h"].toInt(),
-               "quick readings have separate rows inside their card after metrics are restored");
-    previousBottom=y+height;
+   int total=0;
+   for(const auto *id:{"stats","performance"}){
+    const auto card=statsCard(id);
+    const auto rows=card["rows"].toArray();
+    total+=rows.size();
+    int previousBottom=0;
+    for(const auto &row:rows){
+     const auto name=row.toObject()["nameRect"].toObject();
+     const int y=name["y"].toInt(),height=name["h"].toInt();
+     checkState(y>=previousBottom && height>0 && y+height<=card["h"].toInt(),
+                "quick readings have separate rows inside their card after metrics are restored");
+     previousBottom=y+height;
+    }
    }
+   checkState(total==count,"quick session and performance cards contain each enabled metric");
   };
   checkReadings(LookoutDock::StatCount);
-  const auto liveRows=statsCard()["rows"].toArray();
-  checkState(liveRows[LookoutDock::CpuStat].toObject()["value"].toString().endsWith('%') &&
-             liveRows[LookoutDock::MemoryStat].toObject()["value"].toString().endsWith(" MiB") &&
-             liveRows[LookoutDock::DiskTimeStat].toObject()["value"]=="Idle",
+  auto reading=[&](const char *card,const char *id){
+   for(const auto &row:statsCard(card)["rows"].toArray())
+    if(row.toObject()["stat"]==id)return row.toObject()["value"].toString();
+   return QString{};
+  };
+  checkState(reading("performance","cpu").endsWith('%') &&
+             reading("performance","memory").endsWith(" MiB") &&
+             reading("stats","disk-time")=="Idle",
              "Quick publishes the live OBS process metrics and the idle disk estimate");
   const auto savedFreeBytes=dock.freeBytes_;
   auto diskTime=[&]{
    dock.refreshPanel();
-   return statsCard()["rows"].toArray()[LookoutDock::DiskTimeStat].toObject()["value"].toString();
+   return reading("stats","disk-time");
   };
   dock.recordingActive_=true;dock.freeBytes_=3600000000;
   checkState(diskTime()=="Calculating…","disk estimate waits for measured recording throughput");
@@ -139,7 +146,7 @@ struct LookoutTestAccess {
     dock.settings_.setValue(metric=="bitrate"?"showBitrate":"iconVisible/"+metric,false);
     dock.refreshPanel();wait(30);
    }
-   checkState(statsCard().isEmpty() && dock.quick_->snapshot()["hasThumbnail"].toBool(),
+   checkState(statsCard().isEmpty() && statsCard("performance").isEmpty() && dock.quick_->snapshot()["hasThumbnail"].toBool(),
               "turning off all readings leaves the thumbnail by itself");
    for(int i=0;i<metrics.size();++i){
     dock.settings_.setValue(metrics[i]=="bitrate"?"showBitrate":"iconVisible/"+metrics[i],true);
@@ -245,9 +252,9 @@ struct LookoutTestAccess {
   obs_source_release(program);
   obs_wait_for_destroy_queue();
   obs_add_main_render_callback(qaDraw,nullptr);
-  dock.settings_.setValue("glowSpeed",0.25);dock.previewAlert(5);wait(1350);const auto alert=grab(".qml-alert");const auto targets=dock.glowTargets();checkState(!targets.isEmpty(),"threshold preview selects the offending QML cards");const auto halo=targets.first();const double dpi=alert.devicePixelRatio();bool redHalo=false;for(int dx=2;dx<=12;++dx){const auto p=alert.pixelColor(qRound((halo.left()-dx)*dpi),qRound(halo.center().y()*dpi));redHalo|=p.red()>45 && p.red()>p.green();}checkState(redHalo,"public QML capture includes a red alert glow outside the card");
-  dock.settings_.setValue("showInCaptures",false);dock.refreshPanel();wait(500);checkState(IsWindowVisible(target.window) && GetWindowDisplayAffinity(target.window,&affinity) && affinity==WDA_EXCLUDEFROMCAPTURE,"private QML window remains visible on desktop but excluded from capture");const auto privateImage=grab(".qml-private");checkState(privateImage!=publicImage,"private screenshot excludes QML cards and glow");
-  const QPoint hiddenCenter=dock.preview_->mapTo(dock.badge_,dock.preview_->rect().center());const QColor hidden=privateImage.pixelColor(qRound(hiddenCenter.x()*dpi),qRound(hiddenCenter.y()*dpi));const QColor hiddenHalo=privateImage.pixelColor(qRound((halo.left()-5)*dpi),qRound(halo.center().y()*dpi));auto backdropPixel=[](const QColor &p){return std::abs(p.red()-18)<4 && std::abs(p.green()-58)<4 && std::abs(p.blue()-42)<4;};checkState(backdropPixel(hidden) && backdropPixel(hiddenHalo),"private capture reveals the known backdrop instead of thumbnail and glow");
+  dock.previewAlert(5);wait(350);grab(".qml-alert");const double dpi=publicImage.devicePixelRatio();
+  dock.settings_.setValue("showInCaptures",false);dock.refreshPanel();wait(500);checkState(IsWindowVisible(target.window) && GetWindowDisplayAffinity(target.window,&affinity) && affinity==WDA_EXCLUDEFROMCAPTURE,"private QML window remains visible on desktop but excluded from capture");const auto privateImage=grab(".qml-private");checkState(privateImage!=publicImage,"private screenshot excludes QML cards");
+  const QPoint hiddenCenter=dock.preview_->mapTo(dock.badge_,dock.preview_->rect().center());const QColor hidden=privateImage.pixelColor(qRound(hiddenCenter.x()*dpi),qRound(hiddenCenter.y()*dpi));auto backdropPixel=[](const QColor &p){return std::abs(p.red()-18)<4 && std::abs(p.green()-58)<4 && std::abs(p.blue()-42)<4;};checkState(backdropPixel(hidden),"private capture reveals the known backdrop instead of the thumbnail");
   if(!qEnvironmentVariableIsEmpty("LOOKOUT_WGC_QA")){
    SetDllDirectoryW(reinterpret_cast<LPCWSTR>(obsTestPath("bin/64bit").utf16()));obs_module_t *module=nullptr;checkState(obs_open_module(&module,obsTestPath("core/win-capture/win-capture.dll").toUtf8().constData(),obsTestPath("core/win-capture/data").toUtf8().constData())==MODULE_SUCCESS && obs_init_module(module),"load actual OBS Windows capture module");auto *settings=obs_data_create();obs_data_set_int(settings,"method",2);auto *props=obs_get_source_properties("monitor_capture");checkState(props,"display capture properties");auto *monitors=obs_properties_get(props,"monitor_id");checkState(monitors && obs_property_list_item_count(monitors)>0,"enumerate real displays");obs_data_set_string(settings,"monitor_id",obs_property_list_item_string(monitors,0));obs_properties_destroy(props);obs_data_set_bool(settings,"capture_cursor",false);obs_data_set_bool(settings,"force_sdr",true);auto *capture=obs_source_create("monitor_capture","lookout isolated WGC QA",settings,nullptr);obs_data_release(settings);checkState(capture,"create actual OBS WGC display source");obs_source_inc_showing(capture);obs_source_inc_active(capture);wait(2500);const uint32_t w=obs_source_get_width(capture),h=obs_source_get_height(capture);checkState(w && h,"actual OBS WGC receives display frames");
    auto *scene=obs_scene_create("lookout isolated WGC scene");checkState(scene,"create isolated OBS compositor scene");auto *item=obs_scene_add(scene,capture);vec2 scale;vec2_set(&scale,1280.f/w,720.f/h);obs_sceneitem_set_scale(item,&scale);obs_remove_main_render_callback(qaDraw,nullptr);obs_set_output_source(0,obs_scene_get_source(scene));
@@ -278,20 +285,8 @@ struct LookoutTestAccess {
               "private panels and thumbnail resume with explicitly compatible Display Capture");
    obs_set_output_source(0,nullptr);obs_remove_raw_video_callback(read,&pixel);obs_sceneitem_remove(item);obs_scene_release(scene);obs_wait_for_destroy_queue();obs_add_main_render_callback(qaDraw,nullptr);obs_source_dec_active(capture);obs_source_dec_showing(capture);obs_source_release(capture);obs_wait_for_destroy_queue();std::puts("PASS: actual OBS capture isolation and public/private compositor verification");
   }
-  auto privateSurfaces=[&](int amount){
-   dock.settings_.setValue("blurAmount",amount);dock.refreshPanel();wait(350);
-   int count=0;QPair<DWORD,int*> privateState(target.pid,&count);
-   EnumWindows([](HWND w,LPARAM data)->BOOL{
-    auto *state=reinterpret_cast<QPair<DWORD,int*>*>(data);DWORD pid=0;GetWindowThreadProcessId(w,&pid);
-    if(pid!=state->first || !IsWindowVisible(w))return TRUE;
-    DWORD affinity=0;checkState(GetWindowDisplayAffinity(w,&affinity) && affinity==WDA_EXCLUDEFROMCAPTURE,"every visible QML/blur surface inherits capture exclusion");
-    ++*state->second;return TRUE;
-   },reinterpret_cast<LPARAM>(&privateState));
-   return count;
-  };
-  checkState(privateSurfaces(100)>1 && privateSurfaces(10)>1 && privateSurfaces(0)==1,"full and subtle blur are private, and zero disables the backdrop");
   dock.settings_.setValue("showInCaptures",true);dock.settings_.setValue("backgroundOpacity",0);
-  dock.glowPreviewUntil_=0;dock.dismissAlert();dock.refreshPanel();wait(300);
+  dock.alertPreviewUntil_=0;dock.dismissAlert();dock.refreshPanel();wait(300);
   backdrop.setCursor(Qt::BlankCursor);
   RECT panelRect{};GetWindowRect(target.window,&panelRect);
   const QPoint local=dock.stats_->mapTo(dock.badge_,dock.stats_->rect().center());
@@ -305,13 +300,13 @@ struct LookoutTestAccess {
    return cursor.hCursor;
   };
   const auto blank=cursorAt(outsidePanel);
-  for(int blur:{0,50}){
-   dock.settings_.setValue("blurAmount",blur);dock.refreshPanel();wait(250);
+  {
+   dock.refreshPanel();wait(250);
    const auto hit=WindowFromPoint(overStats);
    const auto cursor=cursorAt(overStats);
    wchar_t hitClass[128]{};
    GetClassNameW(hit,hitClass,128);
-   std::fprintf(stdout,"Passive overlay with %d%% blur: hit=%ls, enabled=%d, styles=%lx, underlying hit=%d, cursor preserved=%d\n",blur,
+   std::fprintf(stdout,"Passive overlay: hit=%ls, enabled=%d, styles=%lx, underlying hit=%d, cursor preserved=%d\n",
                 hitClass,IsWindowEnabled(hit),static_cast<unsigned long>(GetWindowLongPtrW(hit,GWL_EXSTYLE)),
                 GetAncestor(hit,GA_ROOT)==reinterpret_cast<HWND>(backdrop.winId()),cursor==blank);
    SetCursorPos(savedPointer.x,savedPointer.y);
@@ -347,105 +342,40 @@ struct LookoutTestAccess {
   GetWindowRect(target.window,&panelRect);
   const auto hoverLocal=dock.stats_->mapTo(dock.badge_,dock.stats_->rect().center());
   const POINT hoverPoint{panelRect.left+qRound(hoverLocal.x()*dpi),panelRect.top+qRound(hoverLocal.y()*dpi)};
-  struct HoverBackdrop{DWORD pid;POINT point;HWND window=nullptr;} hoverBackdrop{target.pid,hoverPoint};
-  EnumWindows([](HWND window,LPARAM data)->BOOL{
-   auto *state=reinterpret_cast<HoverBackdrop*>(data);DWORD pid=0;GetWindowThreadProcessId(window,&pid);
-   wchar_t name[64]{};GetClassNameW(window,name,64);RECT bounds{};
-   if(pid==state->pid && wcscmp(name,L"LookoutQuickBackdrop")==0 && GetWindowRect(window,&bounds) && PtInRect(&bounds,state->point))state->window=window;
-   return TRUE;
-  },reinterpret_cast<LPARAM>(&hoverBackdrop));
-  checkState(hoverBackdrop.window,"identify the stats card's blur surface");
-  SetCursorPos(hoverPoint.x,hoverPoint.y);
-  bool sawFade=false;
-  for(int sample=0;sample<20 && !sawFade;++sample){
-   wait(15);BYTE alpha=255;DWORD flags=0;
-   sawFade=GetLayeredWindowAttributes(hoverBackdrop.window,nullptr,&alpha,&flags) && alpha>0 && alpha<255;
-  }
-  checkState(sawFade,"the hovered card's blur fades through intermediate opacity levels");
-  wait(250);
-  checkState(dock.quick_->hoveredCard_=="stats:stats" && IsWindowVisible(target.window) && dock.quick_->thumbnail_ && dock.alertActive_,
-             "hover hides only the stats card while preserving the thumbnail and alerts");
-  int hoverSurfaces=0;QPair<DWORD,int*> hoverState(target.pid,&hoverSurfaces);
-  EnumWindows([](HWND window,LPARAM data)->BOOL{
-   auto *state=reinterpret_cast<QPair<DWORD,int*>*>(data);DWORD pid=0;GetWindowThreadProcessId(window,&pid);
-   if(pid==state->first && IsWindowVisible(window))++*state->second;
-   return TRUE;
-  },reinterpret_cast<LPARAM>(&hoverState));
-  checkState(hoverSurfaces>1 && !IsWindowVisible(hoverBackdrop.window),"only the hovered card's blur surface disappears");
+  SetCursorPos(hoverPoint.x,hoverPoint.y);wait(400);
+  checkState(dock.quick_->hoveredCard_=="stats:stats" && IsWindowVisible(target.window) && dock.quick_->thumbnail_ && dock.alertActive_,"hover targets one card");
   const auto hoverScene=QJsonDocument::fromJson(dock.quick_->lastScene_).object();int hiddenCards=0;
   for(const auto &entry:hoverScene["cards"].toArray())hiddenCards+=entry.toObject()["hoverHidden"].toBool();
   checkState(hiddenCards==1,"the renderer receives exactly one faded card");
-  wait(300);checkState(!IsWindowVisible(hoverBackdrop.window),"hidden card bounds prevent flickering while the pointer stays still");
+  wait(300);checkState(dock.quick_->hoveredCard_=="stats:stats","hidden card bounds prevent flickering while the pointer stays still");
   const auto thumbnailLocal=dock.previewCard_->mapTo(dock.badge_,dock.previewCard_->rect().center());
   SetCursorPos(panelRect.left+qRound(thumbnailLocal.x()*dpi),panelRect.top+qRound(thumbnailLocal.y()*dpi));wait(300);
-  checkState(dock.quick_->hoveredCard_=="thumbnail:thumbnail" && !dock.quick_->thumbnail_ && IsWindowVisible(hoverBackdrop.window),
+  checkState(dock.quick_->hoveredCard_=="thumbnail:thumbnail" && !dock.quick_->thumbnail_,
              "moving onto the thumbnail restores stats and pauses only the hidden thumbnail");
   SetCursorPos(hoverPoint.x,hoverPoint.y);wait(300);
   dock.setEditMode(true);wait(250);
-  checkState(IsWindowVisible(hoverBackdrop.window) && dock.quick_->hoveredCard_.isEmpty(),"placement editing overrides hover hiding");
+  checkState(dock.quick_->hoveredCard_.isEmpty(),"placement editing overrides hover hiding");
   dock.setEditMode(false);wait(350);
-  checkState(!IsWindowVisible(hoverBackdrop.window),"hover hiding resumes when placement editing ends");
+  checkState(dock.quick_->hoveredCard_=="stats:stats","hover hiding resumes when placement editing ends");
   int cursorHides=0;do{++cursorHides;}while(ShowCursor(FALSE)>=0);
   wait(350);
-  const bool visibleWithHiddenCursor=IsWindowVisible(hoverBackdrop.window) && dock.quick_->hoveredCard_.isEmpty();
+  const bool visibleWithHiddenCursor=dock.quick_->hoveredCard_.isEmpty();
   while(cursorHides-->0)ShowCursor(TRUE);
   checkState(visibleWithHiddenCursor,"a hidden game cursor leaves monitoring panels visible");
   hoverApp.setGeometry(QGuiApplication::primaryScreen()->geometry());wait(350);
-  checkState(IsWindowVisible(hoverBackdrop.window) && dock.quick_->hoveredCard_.isEmpty(),"fullscreen foreground apps are exempt from hover hiding");
+  checkState(dock.quick_->hoveredCard_.isEmpty(),"fullscreen foreground apps are exempt from hover hiding");
   hoverApp.setGeometry(desktopWindow);wait(350);
-  checkState(!IsWindowVisible(hoverBackdrop.window),"returning to a desktop window restores hover hiding");
+  checkState(dock.quick_->hoveredCard_=="stats:stats","returning to a desktop window restores hover hiding");
   SetCursorPos(panelRect.left-24,hoverPoint.y);wait(350);
-  checkState(IsWindowVisible(hoverBackdrop.window) && dock.quick_->thumbnail_,"leaving the panel restores the card and live thumbnail");
+  checkState(dock.quick_->hoveredCard_.isEmpty() && dock.quick_->thumbnail_,"leaving the panel restores the card and live thumbnail");
   SetCursorPos(hoverPoint.x,hoverPoint.y);wait(250);
   dock.settings_.setValue("hideOnHover",false);dock.quick_->publish();wait(300);
-  checkState(IsWindowVisible(hoverBackdrop.window) && dock.quick_->hoveredCard_.isEmpty(),"disabling hover hiding restores the card under the pointer");
+  checkState(dock.quick_->hoveredCard_.isEmpty(),"disabling hover hiding restores the card under the pointer");
   dock.dismissAlert();hoverApp.hide();SetForegroundWindow(previousForeground);SetCursorPos(savedPointer.x,savedPointer.y);
   std::puts("PASS: individual card hover fading, game cursor and fullscreen exemptions, placement editing and surface restoration");
-  const auto stripePoint=[&](int x){
-   return dock.badge_->pos()+dock.stats_->mapTo(dock.badge_,QPoint(x,dock.stats_->height()/2));
-  };
-  const auto finePoint=stripePoint(dock.stats_->width()*2/5), broadPoint=stripePoint(dock.stats_->width()*3/5);
-  QWidget fineStripe(&backdrop),broadStripe(&backdrop);
-  auto addStripe=[&](QWidget &stripe,const QPoint &point,int width){
-   const auto local=backdrop.mapFromGlobal(point);
-   stripe.setGeometry(local.x()-width/2,local.y()-100,width,200);
-   stripe.setStyleSheet("background:#fff3d5;");stripe.show();
-  };
-  addStripe(fineStripe,finePoint,9);addStripe(broadStripe,broadPoint,41);
-  const auto flatPoint=stripePoint(dock.stats_->width()/2);
-  QMap<int,QColor> flatPixels;
-  auto blurPixels=[&](int amount){
-   dock.settings_.setValue("blurAmount",amount);dock.refreshPanel();wait(400);
-   const auto image=grab(QString(".qml-blur-%1").arg(amount));
-   auto pixel=[&](const QPoint &point){
-    const auto local=point-dock.badge_->pos();
-    return image.pixelColor(qRound(local.x()*image.devicePixelRatio()),qRound(local.y()*image.devicePixelRatio()));
-   };
-   const int fine=pixel(finePoint).red(),broad=pixel(broadPoint).red();
-   const auto flat=pixel(flatPoint);
-   flatPixels.insert(amount,flat);
-   std::fprintf(stdout,"Backdrop at %d%%: fine stripe %d, broad stripe %d, flat %s\n",
-                amount,fine,broad,qPrintable(flat.name()));
-   return qMakePair(fine,broad);
-  };
-  const auto sharp=blurPixels(0);
-  blurPixels(1);blurPixels(5);
-  const auto subtle=blurPixels(10),low=blurPixels(30),
-             medium=blurPixels(50),high=blurPixels(75),soft=blurPixels(100);
-  for(int amount:{1,5}){
-   const auto base=flatPixels[0],sample=flatPixels[amount];
-   checkState(std::abs(sample.red()-base.red())<=6 && std::abs(sample.green()-base.green())<=6 &&
-              std::abs(sample.blue()-base.blue())<=6,
-              "low blur does not brighten or tint a flat background");
-  }
-  checkState(sharp.first>=subtle.first && subtle.first>medium.first+30 &&
-             low.first>medium.first+10 && medium.first>high.first+10,
-             "low blur preserves fine detail and the midrange progressively softens it");
-  checkState(medium.second>high.second+5 && high.second>soft.second+10,
-             "higher blur settings continue softening broader details");
-  fineStripe.hide();broadStripe.hide();dock.settings_.setValue("backgroundOpacity",100);
-  dock.activateAction(1);dock.dismissAlert();wait(350);checkState(!IsWindowVisible(target.window),"Hide removes QML cards and glow");dock.activateAction(0);wait(350);checkState(IsWindowVisible(target.window),"Show restores QML panels immediately");
-  dock.glowPreviewUntil_=0;dock.settings_.setValue("showInCaptures",true);dock.settings_.setValue("blurAmount",50);dock.settings_.setValue("showThumbnail",false);dock.settings_.setValue("panelWidth",320);dock.setEditMode(true);dock.refreshPanel();wait(250);const QPoint old=dock.badge_->pos(),start=dock.stats_->mapToGlobal(dock.stats_->rect().center());auto drag=[&](QString phase){dock.quick_->command({{"type","transform"},{"phase",phase},{"card","stats"},{"sx",start.x()},{"sy",start.y()},{"ex",start.x()+30},{"ey",start.y()+20}});};drag("begin");drag("move");checkState(dock.dragging_ && dock.badge_->pos()==old+QPoint(30,20),"QML window follows the pointer before release");drag("end");checkState(!dock.dragging_ && dock.badge_->pos()==old+QPoint(30,20),"QML drag commits with existing persistent placement controls");
+  dock.settings_.setValue("backgroundOpacity",100);
+  dock.activateAction(1);dock.dismissAlert();wait(350);checkState(!IsWindowVisible(target.window),"Hide removes QML cards");dock.activateAction(0);wait(350);checkState(IsWindowVisible(target.window),"Show restores QML panels immediately");
+  dock.alertPreviewUntil_=0;dock.settings_.setValue("showInCaptures",true);dock.settings_.setValue("blurAmount",50);dock.settings_.setValue("showThumbnail",false);dock.settings_.setValue("panelWidth",320);dock.setEditMode(true);dock.refreshPanel();wait(250);const QPoint old=dock.badge_->pos(),start=dock.stats_->mapToGlobal(dock.stats_->rect().center());auto drag=[&](QString phase){dock.quick_->command({{"type","transform"},{"phase",phase},{"card","stats"},{"sx",start.x()},{"sy",start.y()},{"ex",start.x()+30},{"ey",start.y()+20}});};drag("begin");drag("move");checkState(dock.dragging_ && dock.badge_->pos()==old+QPoint(30,20),"QML window follows the pointer before release");drag("end");checkState(!dock.dragging_ && dock.badge_->pos()==old+QPoint(30,20),"QML drag commits with existing persistent placement controls");
   wait(180);
   target.window=nullptr;
   EnumWindows(find,reinterpret_cast<LPARAM>(&target));
@@ -499,7 +429,7 @@ struct LookoutTestAccess {
              thumbnailCard["alertIcon"].toBool() && thumbnailCard["alertRole"]=="storage",
              "thumbnail preview shows a sample alert icon in the private overlay");
   checkState(!dock.thumbnailEnabled() && !dock.settings_.value("showAlertIcon").toBool() &&
-             !dock.alertActive_ && dock.glowPreviewUntil_==0,
+             !dock.alertActive_ && dock.alertPreviewUntil_==0,
              "thumbnail preview leaves saved preferences and real alerts alone");
   dock.quick_->settingsCommand(thumbnailPreview);
   checkState(!dock.thumbnailAlertPreview_.isActive() && !dock.quick_->snapshot()["visible"].toBool(),
@@ -564,12 +494,12 @@ struct LookoutTestAccess {
   DestroyIcon(executableIcon);
   dock.quick_->settingsCommand({{"action","set"},{"key","chartLines"},{"value","area"}});
   dock.quick_->settingsCommand({{"action","set"},{"key","chartDetail"},{"value",1}});
-  for(const auto *style:{"obs","layered","minimal","studio","signal"}){
+  for(const auto &style:LookoutVisuals::themeIds()){
    dock.quick_->settingsCommand({{"action","set"},{"key","panelDesign"},{"value",style}});
    const auto colors=dock.quick_->snapshot();
    checkState(colors["design"]==style && colors["chartLines"]=="area" && colors["chartDetail"]==1,
               "palette changes preserve the line design and detail");
-   if(QString(style)!="obs"){
+   if(style!="obs"){
     for(int theme:{1,2}){
      dock.quick_->settingsCommand({{"action","set"},{"key","logoTheme"},{"value",theme}});
      const auto palette=dock.quick_->panelPalette();
@@ -585,7 +515,7 @@ struct LookoutTestAccess {
   auto set=[&](const QString &key,const QJsonValue &value){
    dock.quick_->settingsCommand({{"action","set"},{"key",key},{"value",value}});
   };
-  set("panelDesign","minimal");
+  set("panelDesign","celadon");
   set("logoTheme",2);
   wait(180);
   const auto darkIcon=windowIcon();
@@ -594,7 +524,7 @@ struct LookoutTestAccess {
   set("blurAmount",50);
   const auto effects=dock.quick_->snapshot();
   checkState(dock.quick_->panelPalette()==darkPalette && effects["logoDark"].toBool() &&
-             effects["opacity"].toDouble()==.25 && effects["blurAmount"].toInt()==50,
+             effects["opacity"].toDouble()==.25 && !effects.contains("blurAmount"),
              "opacity and blur updates preserve the dark palette and logo");
   auto surfacePixel=[&](const QString &name){
    wait(280);
@@ -615,7 +545,7 @@ struct LookoutTestAccess {
   backdrop.hide();
   set("backgroundOpacity",100);
   set("blurAmount",0);
-  set("panelDesign","signal");
+  set("panelDesign","saffron");
   set("logoTheme",2);
   dock.activateAction(4);
   checkState(!dock.metricsVisible_,"the stats shortcut hides the stats card");
@@ -696,7 +626,7 @@ struct LookoutTestAccess {
   dock.dismissAlert();wait(150);
   const auto oldPid=dock.quick_->process_.processId();dock.quick_->process_.kill();dock.quick_->process_.waitForFinished(1000);wait(2000);checkState(dock.quick_->connected() && dock.quick_->process_.processId()!=oldPid,"renderer restarts after an isolated failure without restarting OBS");if(!dock.quick_->diagnostic_.isEmpty())std::fprintf(stderr,"Renderer diagnostics: %s\n",dock.quick_->diagnostic_.constData());checkState(dock.quick_->diagnostic_.isEmpty(),"QML settings, designs and presentation switches produce no runtime warnings");std::puts("PASS: QML settings, scene thumbnail, capture privacy, blur, transforms, five designs, formats and renderer recovery");
 #endif
-  delete dock.quick_;dock.quick_=nullptr;dock.quickVisible_=false;dock.badge_->setProperty("quickModel",false);dock.glowPreviewUntil_=0;dock.dismissAlert();dock.settings_.clear();for(auto it=saved.cbegin();it!=saved.cend();++it)dock.settings_.setValue(it.key(),it.value());dock.refreshPanel();
+  delete dock.quick_;dock.quick_=nullptr;dock.quickVisible_=false;dock.badge_->setProperty("quickModel",false);dock.alertPreviewUntil_=0;dock.dismissAlert();dock.settings_.clear();for(auto it=saved.cbegin();it!=saved.cend();++it)dock.settings_.setValue(it.key(),it.value());dock.refreshPanel();
  }
  static void realReplay(LookoutDock &dock){
 #ifdef _WIN32
@@ -792,10 +722,10 @@ struct LookoutTestAccess {
  }
  static void styleMatrix(LookoutDock &dock){
   QVariantMap saved;for(const auto &key:dock.settings_.allKeys())saved[key]=dock.settings_.value(key);dock.dismissAlert();dock.settings_.setValue("showThumbnail",false);dock.settings_.setValue("panelMode",1);dock.settings_.setValue("showInCaptures",true);dock.metricsVisible_=true;dock.settings_.setValue("independentCards",false);dock.settings_.setValue("panelScale",4);dock.settings_.setValue("glowEnabled",false);dock.settings_.setValue("blurAmount",0);dock.timer_.stop();const QString nativeSheet=qApp->styleSheet();qApp->setStyleSheet("QWidget {color: #ffffff; font-size: 14px;} QLabel {background: transparent;}");
-  for(int style=0;style<9;++style)for(int mode:{0,1,3,4,5})for(int width:{160,240,480})for(double scale:{.65,1.5}){
-   dock.settings_.setValue("graphAppearance",style);format(dock,mode);dock.settings_.setValue("panelWidth",width);dock.settings_.setValue("customScale",scale);dock.refreshPanel();QApplication::processEvents();
+  for(const auto &style:LookoutVisuals::themeIds())for(int mode:{0,1,3,4,5})for(int width:{160,240,480})for(double scale:{.65,1.5}){
+   dock.settings_.setValue("panelDesign",style);format(dock,mode);dock.settings_.setValue("panelWidth",width);dock.settings_.setValue("customScale",scale);dock.refreshPanel();QApplication::processEvents();
    checkState(dock.statNames_[0]->palette().color(QPalette::WindowText)==dock.badge_->palette().color(QPalette::WindowText),"OBS global text styles cannot override overlay contrast");
-   for(auto *widget:dock.movableCards()){const QRect bounds(widget->mapTo(dock.badge_,QPoint()),widget->size());if(!dock.badge_->rect().adjusted(-1,-1,1,1).contains(bounds))std::fprintf(stderr,"style=%d mode=%d width=%d scale=%.2f card=%s root=%dx%d card=%dx%d at %d,%d\n",style,mode,width,scale,qPrintable(widget->objectName()),dock.badge_->width(),dock.badge_->height(),widget->width(),widget->height(),bounds.x(),bounds.y());checkState(dock.badge_->rect().adjusted(-1,-1,1,1).contains(bounds),"style/mode/scale switches keep every card inside its panel");}
+   for(auto *widget:dock.movableCards()){const QRect bounds(widget->mapTo(dock.badge_,QPoint()),widget->size());if(!dock.badge_->rect().adjusted(-1,-1,1,1).contains(bounds))std::fprintf(stderr,"style=%s mode=%d width=%d scale=%.2f card=%s root=%dx%d card=%dx%d at %d,%d\n",qPrintable(style),mode,width,scale,qPrintable(widget->objectName()),dock.badge_->width(),dock.badge_->height(),widget->width(),widget->height(),bounds.x(),bounds.y());checkState(dock.badge_->rect().adjusted(-1,-1,1,1).contains(bounds),"style/mode/scale switches keep every card inside its panel");}
    for(auto *widget:QVector<QWidget*>{dock.graphs_,dock.bitrates_,dock.replay_})if(!widget->isHidden())checkState(widget->height()+1>=widget->heightForWidth(widget->width()),"each graph keeps enough height after changing styles and compact modes");
   }
   qApp->setStyleSheet(nativeSheet);dock.settings_.clear();for(auto it=saved.cbegin();it!=saved.cend();++it)dock.settings_.setValue(it.key(),it.value());dock.syncVisibilityControls();dock.refreshPanel();dock.timer_.start(2000);
@@ -872,12 +802,37 @@ struct LookoutTestAccess {
   checkState(hasVideo(),"real native GPU thumbnail renders the known test output");capture(".baseline");const auto stable=dock.visibleCardRects();
   for(int i=0;i<3;++i){dock.settings_.setValue("panelMode",0);dock.hidePanel();checkState(!dock.badge_->isVisible(),"native panels hide immediately");dock.settings_.setValue("panelMode",1);dock.refreshPanel();wait(60);checkState(dock.badge_->isVisible() && dock.visibleCardRects()==stable && hasVideo(),"native panels show immediately with live video and stable geometry");}
   QWidget backdrop;backdrop.setWindowFlags(Qt::Tool|Qt::FramelessWindowHint|Qt::WindowStaysOnTopHint);backdrop.setStyleSheet("background: #123726;");backdrop.setGeometry(QGuiApplication::primaryScreen()->geometry());backdrop.show();
-  dock.settings_.setValue("animationStyle",0);dock.settings_.setValue("glowEnabled",true);dock.settings_.setValue("glowCriticalColor","#ff3b4d");dock.settings_.setValue("glowSpread",24);dock.glowPreviewUntil_=dock.glowClock_.elapsed()+5000;dock.glowPreviewRisk_=1;dock.glowPreviewMetric_=1;dock.refreshPanel();dock.badge_->raise();dock.glowPhase_=3.14159265;dock.updateGlow();dock.glowTimer_.stop();wait(100);checkState(!dock.glow_->isWindow() && dock.glow_->window()==dock.badge_,"glow has no independently capturable top-level window");capture(".public-glow");
-  const QPoint halo=dock.stats_->mapToGlobal(QPoint(-6,dock.stats_->height()/2));auto haloPixel=[&]{return QGuiApplication::primaryScreen()->grabWindow(0,halo.x(),halo.y(),2,2).toImage().pixelColor(0,0);};checkState(haloPixel().red()>haloPixel().green(),"public capture contains the red halo outside the card");
-#ifdef _WIN32
-  dock.settings_.setValue("showInCaptures",false);dock.refreshPanel();wait(150);DWORD affinity=0;checkState(GetWindowDisplayAffinity(reinterpret_cast<HWND>(dock.badge_->winId()),&affinity) && affinity==WDA_EXCLUDEFROMCAPTURE,"panel and glow use the same private capture surface");capture(".private-glow");checkState(haloPixel()==QColor("#123726"),"desktop capture excludes the complete glow and shows the background beneath it");
-#endif
-  dock.glowPreviewUntil_=0;dock.settings_.setValue("showThumbnail",false);dock.badge_->hide();
+  dock.previewAlert(5);capture(".public-alert");
+  dock.alertPreviewUntil_=0;dock.settings_.setValue("showThumbnail",false);dock.badge_->hide();
+ }
+ static void hoverModes(LookoutDock &dock){
+  dock.settings_.remove("hoverHideScope");
+  dock.settings_.setValue("hideOnHover",true);
+  checkState(dock.hoverHideMode()=="panel","existing hover settings keep the hovered-panel behavior");
+  checkState(dock.setHoverHideMode("all") && dock.hoverHideMode()=="all","all panels is selectable");
+  QJsonObject scene{{"cards",QJsonArray{
+   QJsonObject{{"id","stats"},{"type","stats"}},
+   QJsonObject{{"id","thumbnail"},{"type","thumbnail"}},
+   QJsonObject{{"id","alert"},{"type","alert"}}}}};
+  checkState(!QuickPanelBridge::applyHoverVisibility(scene,"stats:stats",false),
+             "single-card hover keeps the live thumbnail active");
+  auto hiddenCount=[&]{
+   int hidden=0;
+   for(const auto &card:scene["cards"].toArray())hidden+=card.toObject()["hoverHidden"].toBool();
+   return hidden;
+  };
+  checkState(hiddenCount()==1,"only the hovered panel is marked hidden in single-card mode");
+  checkState(QuickPanelBridge::applyHoverVisibility(scene,"stats:stats",true) && hiddenCount()==3,
+             "all-panel hover hides the thumbnail and every other card");
+  checkState(!QuickPanelBridge::applyHoverVisibility(scene,{},true) && hiddenCount()==0,
+             "all panels return on pointer exit");
+  dock.activateAction(LookoutDock::DockHover);
+  checkState(dock.hoverHideMode()=="off","the dock can disable hover hiding");
+  dock.activateAction(LookoutDock::DockHover);
+  checkState(dock.hoverHideMode()=="all","the dock restores the selected hover scope");
+  checkState(dock.setHoverHideMode("off") && !dock.setHoverHideMode("invalid"),
+             "off and invalid modes leave a safe persisted state");
+  checkState(dock.settings_.value("hoverHideScope").toString()=="all","off preserves the selected scope");
  }
  static void qaSettings(LookoutDock &dock){
   QVariantMap saved;for(const auto &key:dock.settings_.allKeys())saved[key]=dock.settings_.value(key);const bool rec=dock.recordingActive_,stream=dock.streamingActive_;const auto recRate=dock.recordingBitrate_,streamRate=dock.streamingBitrate_;dock.settings_.setValue("animationStyle",0);dock.settings_.setValue("showInCaptures",true);dock.settings_.setValue("panelMode",1);
@@ -963,6 +918,109 @@ struct LookoutTestAccess {
   dock.settings_.setValue("offsetX",10000);dock.settings_.setValue("offsetY",10000);dock.place(dock.badge_,"");checkState(dock.cardGeometry_["stats"].width()>=160,"large insets cannot collapse card widths");
   dock.settings_.clear();for(auto it=saved.cbegin();it!=saved.cend();++it)dock.settings_.setValue(it.key(),it.value());dock.settings_.sync();dock.recordingActive_=rec;dock.streamingActive_=stream;dock.recordingBitrate_=recRate;dock.streamingBitrate_=streamRate;for(auto *box:dock.dialog_->findChildren<QCheckBox*>())if(saved.contains(box->objectName())){QSignalBlocker guard(box);box->setChecked(saved.value(box->objectName()).toBool());}dock.syncVisibilityControls();dock.syncGeometryControls();dock.refreshPanel();
  }
+ static void audioLevels(LookoutDock &dock){
+  obs_audio_info audioConfig{};
+  if(!obs_get_audio_info(&audioConfig)){
+   audioConfig.samples_per_sec=48000;
+   audioConfig.speakers=SPEAKERS_STEREO;
+   checkState(obs_reset_audio(&audioConfig),"initialize isolated OBS audio");
+  }
+  obs_source_info type{};
+  type.id="lookout_test_audio_meter";
+  type.type=OBS_SOURCE_TYPE_INPUT;
+  type.output_flags=OBS_SOURCE_AUDIO;
+  type.get_name=[](void*){return "Test audio input";};
+  type.create=[](obs_data_t*,obs_source_t *source)->void*{return source;};
+  type.destroy=[](void*){};
+  obs_register_source(&type);
+  auto *mic=obs_source_create(type.id,"Test microphone",nullptr,nullptr);
+  auto *desktop=obs_source_create(type.id,"Test desktop",nullptr,nullptr);
+  checkState(mic && desktop,"create two OBS mixer sources");
+  const auto id=QString::fromUtf8(obs_source_get_uuid(mic));
+  checkState(AudioLevels::sources().size()>=2,"enumerate OBS audio sources");
+  const int originalMode=dock.panelMode();
+  dock.settings_.setValue("panelMode",1);
+  dock.settings_.setValue("audioLevels",true);
+  dock.settings_.setValue("audioLevelSources",QStringList{id});
+  dock.refreshPanel();
+  auto *panel=dock.audioLevels_;
+  checkState(dock.movableCards().contains("audio-levels") && panel->readings().size()==1,
+             "the volume card shows only selected OBS audio sources");
+  std::array<float,1024> samples;
+  samples.fill(0.5f);
+  obs_source_audio audio{};
+  audio.data[0]=audio.data[1]=reinterpret_cast<const uint8_t*>(samples.data());
+  audio.frames=uint32_t(samples.size());
+  audio.samples_per_sec=audioConfig.samples_per_sec;
+  audio.speakers=SPEAKERS_STEREO;
+  audio.format=AUDIO_FORMAT_FLOAT_PLANAR;
+  audio.timestamp=os_gettime_ns();
+  obs_source_output_audio(mic,&audio);
+  checkState(panel->readings().first().toObject()["db"].toInt()==-6,"OBS audio updates the peak level");
+  checkState(panel->meterLevels().size()==1 && panel->meterLevels()[id].toObject()["db"].toInt()==-6,
+             "the live meter stream contains the selected source and its OBS peak");
+  obs_source_set_name(mic,"Renamed microphone");
+  obs_source_set_muted(mic,true);
+  const auto muted=panel->readings().first().toObject();
+  checkState(muted["name"]=="Renamed microphone" && muted["muted"].toBool() && muted["db"].toInt()==-60,
+             "source selection survives a rename and the meter reflects mute");
+  const auto oldFree=dock.freeBytes_,oldTotal=dock.totalBytes_;
+  dock.freeBytes_=84LL<<30;
+  dock.totalBytes_=256LL<<30;
+  const auto savedThumbnail=dock.settings_.value("showThumbnail");
+  dock.settings_.setValue("showThumbnail",true);
+  for(const auto *detail:{"minimal","icons"}){
+   dock.settings_.setValue("panelPresentation",detail);
+   dock.refreshPanel();
+   checkState(dock.movableCards().value("stats")==dock.compactStats_ && panel->isHidden() && panel->hasMeters(),
+              "compact presentations share the stats position and keep their selected meter attached");
+   checkState(dock.movableCards().contains("thumbnail")==(QString::fromLatin1(detail)=="minimal"),
+              "Minimal preserves the enabled thumbnail while Icons remains icon-only");
+   const auto rows=dock.compactReadings();
+   checkState(rows.size()>=3 && rows.at(1).toObject()["value"]=="84.0 GiB" &&
+              std::abs(rows.at(1).toObject()["fraction"].toDouble()-84.0/256)<0.0001 &&
+              rows.at(2).toObject()["id"]==id,"compact disk and audio readings use live OBS model data");
+  }
+  dock.settings_.remove("panelPresentation");
+  if(savedThumbnail.isValid())dock.settings_.setValue("showThumbnail",savedThumbnail);
+  else dock.settings_.remove("showThumbnail");
+  dock.freeBytes_=oldFree;
+  dock.totalBytes_=oldTotal;
+  dock.settings_.remove("audioLevels");
+  dock.settings_.remove("audioLevelSources");
+  dock.settings_.setValue("panelMode",originalMode);
+  dock.refreshPanel();
+  checkState(panel->readings().isEmpty() && !dock.movableCards().contains("audio-levels"),
+             "disabling the panel detaches its meters");
+  obs_source_release(mic);
+  obs_source_release(desktop);
+ }
+ static void panelWarning(LookoutDock &dock){
+  const int originalMode=dock.panelMode();
+  const auto originalThumbnail=dock.settings_.value("showThumbnail");
+  dock.settings_.setValue("showThumbnail",true);
+  dock.activateAction(0);
+  QTemporaryDir empty;
+  dock.enableQuickRenderer(empty.filePath("missing-lookout-ui.exe"));
+  QEventLoop loop;QTimer::singleShot(350,&loop,&QEventLoop::quit);loop.exec();
+  auto *warning=dock.findChild<QSystemTrayIcon*>("lookoutPanelWarning");
+  checkState(warning && warning->isVisible() && warning->toolTip().contains("renderer"),
+             "a renderer startup failure shows the panel warning in the notification area");
+  dock.activateAction(2);
+  checkState(!warning->isVisible(),"intentionally disabling panels clears the warning");
+  delete dock.quick_;dock.quick_=nullptr;
+  dock.quickVisible_=false;dock.badge_->setProperty("quickModel",false);
+  if(originalThumbnail.isValid())dock.settings_.setValue("showThumbnail",originalThumbnail);
+  else dock.settings_.remove("showThumbnail");
+  dock.settings_.setValue("panelMode",originalMode);dock.refreshPanel();
+ }
+ static void rendererStartupGate(LookoutDock &dock,const QString &executable){
+  dock.enableQuickRenderer(executable);
+  checkState(!dock.quick_ && !dock.isEnabled(),"post-load does not start the renderer before OBS is ready");
+  LookoutDock::event(OBS_FRONTEND_EVENT_FINISHED_LOADING,&dock);
+  checkState(dock.quick_ && dock.isEnabled(),"OBS readiness starts the pending renderer");
+  LookoutDock::event(OBS_FRONTEND_EVENT_EXIT,&dock);
+ }
  static void panelSorting(LookoutDock &dock){
   QVariantMap saved;for(const auto &key:dock.settings_.allKeys())saved[key]=dock.settings_.value(key);
   dock.dismissAlert();dock.setEditMode(false);
@@ -975,7 +1033,7 @@ struct LookoutTestAccess {
   dock.settings_.setValue("graph/encoder",2);dock.settings_.setValue("graph/memory",1);
   dock.settings_.setValue("graph/bitrate",0);dock.settings_.setValue("graph/replay",0);
   dock.settings_.setValue("panelOrder",QStringList{"unknown","stats","stats","memory"});
-  checkState(dock.panelOrder().size()==12 && dock.panelOrder().first()=="stats" && dock.panelOrder()[1]=="memory",
+  checkState(dock.panelOrder().size()==14 && dock.panelOrder().contains("audio-levels") && dock.panelOrder().contains("performance") && dock.panelOrder().first()=="stats" && dock.panelOrder()[1]=="memory",
              "panel order ignores unknown and duplicate entries and restores missing cards");
   dock.editPanelOrder("thumbnail","move",2);dock.editPanelOrder("alert","move",1);
   const auto order=dock.panelOrder();
@@ -985,7 +1043,7 @@ struct LookoutTestAccess {
    for(int position=0;position<4;++position){
     dock.settings_.setValue("thumbnailPosition",position);dock.refreshPanel();
     const auto cards=dock.visibleCardRects();
-    checkState(cards.contains("stats") && cards.contains("alert") && cards.contains("thumbnail") &&
+    checkState(cards.contains("stats") && cards.contains("performance") && cards.contains("alert") && cards.contains("thumbnail") &&
                cards.contains("memory") && cards.contains("encoder"),"every enabled card survives sorted layout changes");
     double bottom=-INFINITY;
     for(const auto &id:order)if(cards.contains(id) && !(position>=2 && id=="thumbnail")){
@@ -998,7 +1056,8 @@ struct LookoutTestAccess {
   dock.settings_.setValue("thumbnailPosition",0);dock.refreshPanel();
   checkState(!dock.independentLayout_ && !dock.badge_->layout()->isEnabled(),"sorting keeps grouped movement with stable widget ownership");
   dock.settings_.setValue("textStats",false);dock.dismissAlert();dock.refreshPanel();
-  checkState(!dock.visibleCardRects().contains("stats") && !dock.visibleCardRects().contains("alert") && dock.panelOrder()==order,
+  checkState(!dock.visibleCardRects().contains("stats") && !dock.visibleCardRects().contains("performance") &&
+             !dock.visibleCardRects().contains("alert") && dock.panelOrder()==order,
              "hidden cards retain their order without empty card slots");
   dock.settings_.setValue("textStats",true);dock.notify("Encoder overload","Test alert",true);
   checkState(dock.visibleCardRects()["stats"].top()<dock.visibleCardRects()["alert"].top(),"restored stats and alerts return to their saved slots");
@@ -1020,12 +1079,33 @@ struct LookoutTestAccess {
              "undo restores the previous panel order without moving individually placed cards");
   dock.settings_.setValue("independentCards",false);dock.editPanelOrder("","reset");
   checkState(dock.badge_->layout()->isEnabled() && !dock.graphs_->isHidden(),"restoring defaults recovers the original grouped layout");
+  dock.dismissAlert();
+  dock.settings_.setValue("graphVisibility",2);
+  dock.applyScalePreset(0);
+  for(const auto *layout:{"grouped","ordered","independent"}){
+   const auto mode=QString::fromLatin1(layout);
+   dock.settings_.setValue("independentCards",mode=="independent");
+   if(mode=="ordered")dock.settings_.setValue("panelOrder",order);
+   else dock.settings_.remove("panelOrder");
+   for(int position:{0,1,2,3}){
+    dock.settings_.setValue("thumbnailPosition",position);
+    dock.settings_.setValue("panelPresentation","full");dock.refreshPanel();
+    const auto card=dock.previewCard_->size();
+    const auto frame=dock.preview_->geometry();
+    dock.settings_.setValue("panelPresentation","minimal");dock.refreshPanel();
+    checkState(!dock.previewCard_->isHidden() && dock.previewCard_->size()==card && dock.preview_->geometry()==frame,
+               "Full and Minimal retain the same thumbnail card and video frame");
+   }
+  }
   dock.dismissAlert();dock.settings_.clear();
   for(auto it=saved.cbegin();it!=saved.cend();++it)dock.settings_.setValue(it.key(),it.value());
   dock.settings_.sync();dock.refreshPanel();
  }
  static void exercise(LookoutDock &dock){
   const char *dockButtons[]={"showPanels","hidePanels","cycleDefaultPositions","cyclePositionPresets","panelControls","lookoutSettings"};
+  const QStringList legacyButtons{"showPanels","hidePanels","cycleDefaultPositions","cyclePositionPresets","panelControls","lookoutSettings"};
+  dock.dockButtonOrder_=dock.completeDockOrder(legacyButtons);
+  dock.applyDockOrder(legacyButtons);
   for(const char *name:dockButtons){auto *button=dock.findChild<QPushButton*>(name);checkState(button && button->text().isEmpty() && !button->toolTip().isEmpty() && !button->accessibleName().isEmpty(),"dock is icon-only with accessible action labels");}
   for(const QSize size:{QSize(237,36),QSize(132,68),QSize(100,68),QSize(68,100),QSize(43,196),QSize(237,36)}){
    dock.resize(size);dock.show();QApplication::processEvents();
@@ -1091,7 +1171,19 @@ struct LookoutTestAccess {
   checkState(dock.dockOrder_.isEmpty() && persisted.contains("dockButtons") &&
              persisted.value("dockButtons").toStringList().isEmpty(),"an intentionally empty dock is retained");
   dock.editDockOrder({},"reset");
-  checkState(dock.dockOrder_==dock.defaultDockOrder(),"restoring defaults shows the original six actions");
+  checkState(dock.dockOrder_==QStringList({"togglePanels","lookoutSettings"}),"restoring defaults keeps one visibility action and settings");
+  const auto savedPanelMode=dock.settings_.value("panelMode");
+  const bool savedEditHidden=dock.editHidden_;
+  const bool savedSessionNotice=dock.sessionNotice_;
+  dock.dockButtons_["togglePanels"]->click();
+  const bool shown=dock.panelMode()==1;
+  checkState(dock.dockButtons_["togglePanels"]->isChecked()==shown,"the consolidated dock action reflects panel visibility");
+  dock.dockButtons_["togglePanels"]->click();
+  checkState((dock.panelMode()==1)!=shown,"the consolidated dock action toggles panel visibility");
+  dock.settings_.setValue("panelMode",savedPanelMode);
+  dock.editHidden_=savedEditHidden;
+  dock.sessionNotice_=savedSessionNotice;
+  dock.refreshPanel();
   dock.hide();
   for(const char *theme:{"light","dark"})for(const char *name:{"show","hide","settings","recording","streaming","storage","encoder","network","virtual-camera","thumbnail","stats","graphs","layout","alerts","hotkeys","about","cpu","memory","disk-time"}){const QIcon glyph(QString(":/lookout/icons/%1/%2.svg").arg(theme,name));checkState(!glyph.isNull() && !glyph.pixmap(24,24).isNull(),"all approved light and dark icons are embedded and renderable");}
   checkState(dock.styleSheet().isEmpty() && !dock.badge_->styleSheet().isEmpty(),"dock stays native while custom overlay styles are scoped");
@@ -1100,41 +1192,48 @@ struct LookoutTestAccess {
   for(int i=0;i<tabs->count();++i){tabs->setCurrentIndex(i);QApplication::processEvents();checkState(dock.editMode_,"card dragging stays enabled without extra handle boxes");
    auto *area=qobject_cast<QScrollArea*>(tabs->widget(i));checkState(area->verticalScrollBar()->maximum()==0 && area->horizontalScrollBar()->maximum()==0,"all tab controls fit at desktop size without scrolling");}
   tabs->setCurrentIndex(0);
+  dock.dialog_->findChild<QComboBox*>("panelDesign")->setCurrentIndex(1);
   auto *logoMode=dock.dialog_->findChild<QComboBox*>("logoTheme");checkState(logoMode && logoMode->count()==3,"light dark system logo modes");
   logoMode->setCurrentIndex(1);checkState(!dock.brandingDark_ && dock.settings_.value("logoTheme").toInt()==1 && !dock.dialog_->windowIcon().isNull(),"light logo applies and saves throughout settings");const auto lightKey=dock.dialog_->findChild<QLabel*>("lookoutBadge")->pixmap().cacheKey();
   logoMode->setCurrentIndex(2);checkState(dock.brandingDark_ && dock.dialog_->findChild<QLabel*>("lookoutBadge")->pixmap().cacheKey()!=lightKey && !dock.findChild<QPushButton*>("lookoutSettings")->icon().isNull(),"dark logo updates About and dock settings button");logoMode->setCurrentIndex(0);checkState(dock.brandingDark_==dock.darkLogo(),"system logo resolves current operating system preference");
   const auto brandLight=LookoutBrand::badge(false,256).toImage(),brandDark=LookoutBrand::badge(true,256).toImage();checkState(brandLight.pixelColor(0,0).alpha()==0 && brandDark.pixelColor(0,0).alpha()==0,"arch logo preserves transparent outside corners");checkState(brandLight.pixelColor(128,244).lightness()<100 && brandDark.pixelColor(128,244).lightness()>180,"connected foreground follows light and dark identity palettes");const QColor window=brandLight.pixelColor(137,132);checkState(window==QColor("#7b6971"),"light-mode windows match the rear mountain without sky slivers");const QColor core=brandLight.pixelColor(96,106);checkState(core.red()>core.green()*1.5 && core.red()>core.blue()*1.5,"tally retains a predominantly red recording-light identity");const auto retina=LookoutBrand::badge(true,64,2);checkState(retina.width()==128 && retina.devicePixelRatio()==2,"logo renders at physical display density");
   if(!qEnvironmentVariableIsEmpty("LOOKOUT_SCREENSHOT")){const QString path=qEnvironmentVariable("LOOKOUT_SCREENSHOT");checkState(brandLight.save(path+".brand-light.png") && brandDark.save(path+".brand-dark.png"),"production logo previews");LookoutBrand::wordmark(false,QSize(600,160),2).save(path+".wordmark-light.png");LookoutBrand::wordmark(true,QSize(600,160),2).save(path+".wordmark-dark.png");for(int size:{16,24,32,64}){LookoutBrand::badge(false,size,2).save(path+QString(".brand-light-%1.png").arg(size));LookoutBrand::badge(true,size,2).save(path+QString(".brand-dark-%1.png").arg(size));}}
   for(int i=0;i<5;++i){auto *button=dock.dialog_->findChild<QPushButton*>(QString("sizePreset%1").arg(i));checkState(button && !button->menu(),"size presets are plain buttons");}auto *custom=dock.dialog_->findChild<QSpinBox*>("customSizePercent");checkState(custom!=nullptr,"one editable custom size field");const int priorWidth=dock.settings_.value("panelWidth").toInt();custom->setValue(125);const int customWidth=dock.settings_.value("panelWidth").toInt();dock.dialog_->findChild<QPushButton*>("sizePreset0")->click();dock.dialog_->findChild<QPushButton*>("sizePreset4")->click();checkState(dock.settings_.value("panelWidth").toInt()==customWidth && custom->value()==125,"custom size survives switching to a standard preset and back");dock.settings_.setValue("panelWidth",priorWidth);dock.settings_.setValue("panelScale",4);dock.settings_.setValue("customScale",1);dock.refreshPanel();auto *diskWarning=dock.dialog_->findChild<QSpinBox*>("storageWarningPercent");checkState(diskWarning && diskWarning->minimum()>0,"storage warning must be greater than zero");checkState(!dock.dialog_->findChild<QWidget*>("storageApproach") && !dock.dialog_->findChild<QWidget*>("qualityApproach"),"percentage based approach settings are removed");
-  auto render=[](double pulse,double intensity,double spread){QImage image(300,180,QImage::Format_ARGB32_Premultiplied);image.fill(Qt::transparent);QPainter painter(&image);LookoutVisuals::paintGlow(painter,QRectF(60,60,180,60),QColor("#ffd43b"),pulse,intensity,spread);painter.end();return image;};
-  const auto bright=render(1,1,32),dim=render(0.15,1,32),narrow=render(1,1,8),off=render(1,0,32);
-  checkState(bright.pixelColor(61,61).alpha()>0,"glow continues smoothly through rounded corner cutouts");
-  checkState(bright.pixelColor(150,90).alpha()==0,"glow never paints over panel contents");
-  checkState(bright.pixelColor(150,35).alpha()>0 && dim.pixelColor(150,35).alpha()==0,"glow expands with brightness");
-  checkState(narrow.pixelColor(150,35).alpha()==0 && off.pixelColor(150,59).alpha()==0,"spread and intensity affect rendered glow");
-  auto *spread=dock.findChild<QSpinBox*>("glowSpread");auto *intensity=dock.findChild<QSpinBox*>("glowIntensity");auto *speed=dock.findChild<QDoubleSpinBox*>("glowSpeed");
-  checkState(spread && intensity && speed,"live glow tuning controls available");spread->setValue(40);intensity->setValue(150);speed->setValue(1.5);
-  checkState(dock.glowPadding()==42 && dock.settings_.value("glowIntensity").toInt()==150 && std::abs(dock.glowPeriod(0)-4000/1.5)<0.01,"tuning applies immediately");
-  if(!qEnvironmentVariableIsEmpty("LOOKOUT_SCREENSHOT")){
-   QImage demo(300,180,QImage::Format_ARGB32_Premultiplied);demo.fill(QColor("#16131e"));QPainter painter(&demo);painter.setRenderHint(QPainter::Antialiasing);painter.setPen(Qt::NoPen);painter.setBrush(QColor("#303030"));painter.drawRoundedRect(QRectF(60,60,180,60),12,12);LookoutVisuals::paintGlow(painter,QRectF(60,60,180,60),QColor("#ffd43b"),1,1,32);painter.end();checkState(demo.save(qEnvironmentVariable("LOOKOUT_SCREENSHOT")+".glow.png"),"rounded glow preview");
-  }
   auto *shortcut=dock.findChild<QLineEdit*>("hotkeyEditor0");checkState(shortcut!=nullptr,"direct hotkey field available");
   QKeyEvent shortcutEvent(QEvent::KeyPress,Qt::Key_F8,Qt::ControlModifier|Qt::ShiftModifier,0,obs_key_to_virtual_key(OBS_KEY_F8),0);QApplication::sendEvent(shortcut,&shortcutEvent);
   auto *beforeRelease=obs_hotkey_save(dock.keys_[0]);checkState(obs_data_array_count(beforeRelease)==0,"binding waits until assigned key released");obs_data_array_release(beforeRelease);
   QKeyEvent shortcutRelease(QEvent::KeyRelease,Qt::Key_F8,Qt::ControlModifier|Qt::ShiftModifier,0,obs_key_to_virtual_key(OBS_KEY_F8),0);QApplication::sendEvent(shortcut,&shortcutRelease);QEventLoop keyLoop;QTimer::singleShot(150,&keyLoop,&QEventLoop::quit);keyLoop.exec();
   auto *saved=obs_hotkey_save(dock.keys_[0]);checkState(obs_data_array_count(saved)==1 && !shortcut->text().isEmpty(),"shortcut editor applies to real OBS binding");obs_data_array_release(saved);
   obs_key_combination_t external={INTERACT_ALT_KEY,OBS_KEY_F9};obs_hotkey_load_bindings(dock.keys_[0],&external,1);const QString before=shortcut->text();dock.refreshHotkeyEditors();checkState(shortcut->text()!=before,"external OBS hotkey edits reflected in settings");
-  checkState(dock.dialog_->findChildren<QLineEdit*>(QRegularExpression("^hotkeyEditor[0-7]$")).size()==8,"exactly eight plugin shortcut editors");
+  checkState(dock.dialog_->findChildren<QLineEdit*>(QRegularExpression("^hotkeyEditor[0-9]+$")).size()==LookoutDock::HotkeyCount,"all plugin shortcuts have editors");
   checkState(dock.dialog_->findChildren<QLineEdit*>(QRegularExpression("^coreHotkey")).isEmpty(),"native OBS shortcut editors absent");
   checkState(!config_get_string(obs_frontend_get_profile_config(),"Hotkeys","OBSBasic.StartRecording"),"native OBS bindings untouched");
   dock.setHotkeyBinding(1,{INTERACT_ALT_KEY,OBS_KEY_F11});dock.findChild<QPushButton*>("clearHotkey1")->click();saved=obs_hotkey_save(dock.keys_[1]);checkState(obs_data_array_count(saved)==0,"Clear removes OBS binding");obs_data_array_release(saved);
   const auto smooth=HistoryGraphs::curve({QPointF(0,5),QPointF(10,1),QPointF(20,7),QPointF(30,2)},true);
   for(int i=0;i<=1000;++i){const auto point=smooth.pointAtPercent(i/1000.0);checkState(point.y()>=1-0.001 && point.y()<=7+0.001,"smooth graph curves do not invent overshooting values");}
-  auto *preset=dock.findChild<QComboBox*>("graphAppearance");checkState(preset && preset->count()==9,"nine panel design presets including lookout");preset->setCurrentIndex(2);checkState(dock.graphs_->appearance()==2 && dock.settings_.value("graphAppearance").toInt()==2,"graph preset applies and saves immediately");checkState(dock.badge_->property("panelDesign").toInt()==2 && dock.badge_->palette().color(QPalette::WindowText)==QColor("#eae8f5"),"design applies to entire panel");checkState(dock.dialog_->findChild<QTabWidget*>("appearanceSections")!=nullptr,"graphs belong to Appearance");preset->setCurrentIndex(8);auto *theme=dock.dialog_->findChild<QComboBox*>("logoTheme");theme->setCurrentIndex(2);checkState(dock.badge_->property("panelDesign").toInt()==8 && dock.badge_->palette().color(QPalette::WindowText)==QColor("#fff0cf") && dock.graphs_->appearance()==8,"lookout night theme applies warm icon colors throughout");theme->setCurrentIndex(1);checkState(dock.badge_->palette().color(QPalette::WindowText)==QColor("#171820"),"lookout day theme follows the logo theme setting");
+  auto *preset=dock.findChild<QComboBox*>("panelDesign");
+  checkState(preset && preset->count()==LookoutVisuals::themeIds().size() && preset->itemText(0)=="Follow OBS",
+             "only the rebuilt palettes and Follow OBS are selectable");
+  preset->setCurrentIndex(2);
+  checkState(dock.settings_.value("panelDesign").toString()=="rosewater","panel theme applies and saves immediately");
+  checkState(dock.dialog_->findChild<QTabWidget*>("appearanceSections")!=nullptr,"graphs belong to Appearance");
+  auto *theme=dock.dialog_->findChild<QComboBox*>("logoTheme");
+  for(int mode:{1,2}){
+   theme->setCurrentIndex(mode);
+   checkState(dock.badge_->palette().color(QPalette::WindowText)==LookoutVisuals::overlayTheme("rosewater",mode==2).color(QPalette::WindowText),
+              "the active panel palette follows light and dark");
+  }
+  auto *chartStyle=dock.dialog_->findChild<QComboBox*>("chartLines");
+  checkState(chartStyle && chartStyle->count()==3,"chart style is independently selectable");
+  chartStyle->setCurrentIndex(1);
+  checkState(dock.graphs_->chartStyle()==ChartStyle::Columns,"the chart style reaches the native renderer");
+  preset->setCurrentIndex(1);
+  checkState(dock.graphs_->chartStyle()==ChartStyle::Columns,"changing themes preserves the chart style");
+  theme->setCurrentIndex(1);
   preset->setCurrentIndex(0);
   checkState(!theme->isEnabled() && dock.darkLogo() && dock.settings_.value("logoTheme").toInt()==1,
              "Follow OBS uses the OBS theme and preserves the saved light appearance");
-  preset->setCurrentIndex(8);
+  preset->setCurrentIndex(1);
   checkState(theme->isEnabled() && !dock.darkLogo(),"leaving Follow OBS restores the saved appearance");
   preset->setCurrentIndex(2);
   HistoryGraphs history;history.configure(300,{true,true,true},{20,2,2});
@@ -1142,8 +1241,8 @@ struct LookoutTestAccess {
   checkState(history.sampleCount()<=452 && history.samples().front().timeMs>=1200000-902000,"graph history is bounded to fifteen minutes");
   const auto retained=history.sampleCount();history.append({1200000,{1,1,1}});checkState(history.sampleCount()==retained,"rapid duplicate samples are ignored");
   history.append({1202000,{799,NAN,NAN}});checkState(std::isnan(history.samples().back().values[1]),"unavailable metric remains a history gap");
-  if(!qEnvironmentVariableIsEmpty("LOOKOUT_SCREENSHOT")){history.resize(600,history.heightForWidth(600));checkState(history.grab().save(qEnvironmentVariable("LOOKOUT_SCREENSHOT")+".graphs.png"),"labeled graph rendering");for(int preset=0;preset<9;++preset){history.setAppearance(preset);history.resize(600,history.heightForWidth(600));checkState(history.grab().save(qEnvironmentVariable("LOOKOUT_SCREENSHOT")+QString(".preset%1.png").arg(preset)),"graph preset rendering");}}
-  history.setAppearance(1);const int compactGraphHeight=history.heightForWidth(600);history.setAppearance(3);checkState(history.heightForWidth(600)==compactGraphHeight,"all designs default to the same single-column arrangement");
+  if(!qEnvironmentVariableIsEmpty("LOOKOUT_SCREENSHOT")){history.resize(600,history.heightForWidth(600));checkState(history.grab().save(qEnvironmentVariable("LOOKOUT_SCREENSHOT")+".graphs.png"),"labeled graph rendering");for(int preset=0;preset<3;++preset){history.setChartStyle(static_cast<ChartStyle>(preset));history.resize(600,history.heightForWidth(600));checkState(history.grab().save(qEnvironmentVariable("LOOKOUT_SCREENSHOT")+QString(".preset%1.png").arg(preset)),"graph preset rendering");}}
+  history.setChartStyle(ChartStyle::Area);const int compactGraphHeight=history.heightForWidth(600);history.setChartStyle(ChartStyle::Dots);checkState(history.heightForWidth(600)==compactGraphHeight,"all designs default to the same single-column arrangement");
   history.clearHistory();checkState(history.sampleCount()==0,"graph history can be cleared");
   checkState(dock.findChild<QComboBox*>("graph_cpu") && !dock.findChild<QComboBox*>("presentation"),
              "graph sizes are configured per metric without a display-mode dropdown");format(dock,1);
@@ -1179,14 +1278,29 @@ struct LookoutTestAccess {
   dock.settings_.setValue("panelWidth",originalPanelWidth);
   dock.settings_.setValue("thumbnailWidth",180);
   const qint64 previousFree=dock.freeBytes_,previousTotal=dock.totalBytes_;
+  const bool storageWasUnavailable=dock.storageUnavailable_,polling=dock.timer_.isActive();
+  dock.timer_.stop();
+  dock.storageUnavailable_=false;
   dock.settings_.setValue("storageWarningPercent",20);dock.totalBytes_=100LL*1024*1024*1024;dock.freeBytes_=10LL*1024*1024*1024;
-  checkState(std::abs(dock.metricRisk(1)-0.5)<0.001 && dock.glowRisk()>0,"approaching threshold requests glow");
-  dock.settings_.setValue("glowWarningColor","#22aaee");dock.settings_.setValue("glowCriticalColor","#ff3355");
-  checkState(dock.warningColor(0).name()=="#22aaee" && dock.warningColor(1).name()=="#ff3355","custom glow endpoints");
-  dock.freeBytes_=20LL*1024*1024*1024;dock.updateStats();checkState(dock.metricRisk(1)==0 && dock.statValues_[1]->styleSheet().contains("#22aaee"),"storage warning begins at the configured positive value");dock.freeBytes_=1;dock.updateStats();checkState(dock.statValues_[1]->styleSheet().contains("#22aaee") && dock.statValues_[1]->text()=="<0.1 GiB","positive remaining space stays warning colored and never rounds to zero");dock.freeBytes_=0;dock.updateStats();checkState(dock.metricRisk(1)==1 && dock.statValues_[1]->styleSheet().contains("#ff3355"),"storage becomes critical only when no bytes remain");
-  dock.freeBytes_=50LL*1024*1024*1024;checkState(dock.glowRisk()<0,"healthy metrics do not request persistent glow");dock.updateStats();checkState(dock.statValues_[1]->styleSheet().isEmpty(),"healthy stat inherits OBS theme");
+  checkState(std::abs(dock.metricRisk(1)-0.5)<0.001,"low disk space sets the warning risk");
+  dock.settings_.setValue("alertWarningColor","#22aaee");dock.settings_.setValue("alertCriticalColor","#ff3355");
+  checkState(dock.warningColor(0).name()=="#22aaee" && dock.warningColor(1).name()=="#ff3355","custom alert colors");
+  dock.freeBytes_=20LL*1024*1024*1024;
+  dock.updateStats();
+  checkState(dock.metricRisk(1)==0 && dock.statValues_[1]->styleSheet().contains("#22aaee") &&
+             dock.statValues_[1]->text()=="20.0 GiB","storage shows only free space and warns at the configured threshold");
+  dock.freeBytes_=1;
+  dock.updateStats();
+  checkState(dock.statValues_[1]->styleSheet().contains("#22aaee") && dock.statValues_[1]->text()=="<0.1 GiB",
+             "positive remaining space stays warning colored and never rounds to zero");
+  dock.freeBytes_=0;
+  dock.updateStats();
+  checkState(dock.metricRisk(1)==1 && dock.statValues_[1]->styleSheet().contains("#ff3355") &&
+             dock.statValues_[1]->text()=="0.0 GiB","storage becomes critical only when no bytes remain");
+  dock.freeBytes_=50LL*1024*1024*1024;checkState(dock.metricRisk(1)<0,"healthy metrics have no alert color");dock.updateStats();checkState(dock.statValues_[1]->styleSheet().isEmpty(),"healthy stat inherits OBS theme");
   dock.reconnectAlarm_=true;checkState(dock.metricRisk(5)==1,"stream interruption is urgent");dock.reconnectAlarm_=false;
   dock.dismissAlert();
+  dock.updateStorageAlert();
   dock.freeBytes_=20LL*1024*1024*1024;
   dock.updateStorageAlert();
   checkState(dock.alerts_.contains("Storage running low") && !dock.alerts_["Storage running low"].critical,
@@ -1207,7 +1321,9 @@ struct LookoutTestAccess {
   dock.freeBytes_=21LL*1024*1024*1024;
   dock.updateStorageAlert();
   checkState(dock.alerts_.isEmpty() && !dock.alertActive_,"storage warnings clear automatically after recovery");
-  dock.freeBytes_=previousFree;dock.totalBytes_=previousTotal;dock.updateStats();checkState(dock.statNames_[1]->text()=="Disk space" && dock.statValues_[0]->text()=="Inactive","compact stats labels and OBS output status");
+  dock.freeBytes_=previousFree;dock.totalBytes_=previousTotal;dock.storageUnavailable_=storageWasUnavailable;
+  if(polling)dock.timer_.start();
+  dock.updateStats();checkState(dock.statNames_[1]->text()=="Disk space" && dock.statValues_[0]->text()=="Inactive","compact stats labels and OBS output status");
   checkState(!dock.settings_.value("showInCaptures",false).toBool(),"capture visibility is private by default");
   obs_source_info sourceInfo{};sourceInfo.id="monitor_capture";sourceInfo.type=OBS_SOURCE_TYPE_INPUT;
   sourceInfo.get_name=[](void *){return "Test Display Capture";};sourceInfo.create=[](obs_data_t *,obs_source_t *source)->void *{return source;};sourceInfo.destroy=[](void *){};
@@ -1309,17 +1425,17 @@ struct LookoutTestAccess {
 
   dock.notify("Test","Timed notification");checkState(dock.dismiss_.isActive(),"timed alerts expire");dock.dismissAlert();
   checkState(dock.badge_->isHidden(),"nonpersistent panel hides after dismiss");
-  checkState(dock.findChild<QPushButton*>("previewWarningGlow") && dock.findChild<QPushButton*>("previewCriticalGlow"),"separate color preview controls");
+  checkState(dock.findChild<QPushButton*>("previewWarningColor") && dock.findChild<QPushButton*>("previewCriticalColor"),"separate alert color preview controls");
   const int alertsBefore=dock.alerts_.size();QStringList styles;for(int i=0;i<6;++i)styles<<dock.statValues_[i]->styleSheet();
-  dock.previewGlow(0);checkState(dock.glowPreviewRisk_==0 && dock.glowPreviewMetric_>=0 && dock.glowPreviewMetric_<6,"warning preview picks a random stat");
-  dock.applyMetricColors(1);checkState(dock.statValues_[dock.glowPreviewMetric_]->styleSheet().contains(dock.warningColor(0).name()),"stat flashes with warning glow color");
-  dock.previewGlow(1);dock.applyMetricColors(1);checkState(dock.statValues_[dock.glowPreviewMetric_]->styleSheet().contains(dock.warningColor(1).name()),"stat flashes with critical glow color");
-  checkState(dock.glowPreviewUntil_>dock.glowClock_.elapsed() && dock.alerts_.size()==alertsBefore,"preview does not generate alerts");
-  dock.glowPreviewUntil_=dock.glowClock_.elapsed()-1;dock.updateGlow();for(int i=0;i<6;++i)checkState(dock.statValues_[i]->styleSheet()==styles[i],"preview restores real stat colors");
-  checkState(dock.glowPreviewMetric_==-1 && !dock.glowTimer_.isActive(),"preview cleanup stops animation");
-  dock.previewGlow(0);dock.activateAction(1);checkState(dock.glowPreviewUntil_==0 && dock.panelMode()==0,"Hide Panel cancels an explicit preview");
+  dock.previewAlertColor(0);checkState(dock.alertPreviewRisk_==0 && dock.alertPreviewMetric_>=0 && dock.alertPreviewMetric_<6,"warning preview targets disk space");
+  dock.applyMetricColors();checkState(dock.statValues_[dock.alertPreviewMetric_]->styleSheet().contains(dock.warningColor(0).name()),"stat uses the warning text color");
+  dock.previewAlertColor(1);dock.applyMetricColors();checkState(dock.statValues_[dock.alertPreviewMetric_]->styleSheet().contains(dock.warningColor(1).name()),"stat uses the critical text color");
+  checkState(dock.alertPreviewUntil_>dock.alertPreviewClock_.elapsed() && dock.alerts_.size()==alertsBefore,"preview does not generate alerts");
+  dock.alertPreviewUntil_=dock.alertPreviewClock_.elapsed()-1;dock.expireAlertPreview();for(int i=0;i<6;++i)checkState(dock.statValues_[i]->styleSheet()==styles[i],"preview restores real stat colors");
+  checkState(dock.alertPreviewMetric_==-1 && !dock.alertPreviewTimer_.isActive(),"preview cleanup stops animation");
+  dock.previewAlertColor(0);dock.activateAction(1);checkState(dock.alertPreviewUntil_==0 && dock.panelMode()==0,"Hide Panel cancels an explicit preview");
   dock.dismissAlert();dock.notify("Session update","Recording started");checkState(!dock.alertActive_ && dock.badgeText_->isHidden(),"lifecycle events show stats without redundant callouts");
-  for(int i=0;i<8;++i){auto *button=dock.findChild<QPushButton*>(QString("previewAlert%1").arg(i));checkState(button!=nullptr,"specific alert preview available");button->click();checkState(dock.alerts_.isEmpty() && !dock.previewAlertTitle_.isEmpty() && dock.badgeText_->text().contains("Preview"),"simulations are visually identified and leave real alerts untouched");checkState(dock.glowPreviewMetric_==(i==6?-1:i<2 || i==5?1:i==2?3:5),"preview highlights the offending stat");}
+  for(int i=0;i<8;++i){auto *button=dock.findChild<QPushButton*>(QString("previewAlert%1").arg(i));checkState(button!=nullptr,"specific alert preview available");button->click();checkState(dock.alerts_.isEmpty() && !dock.previewAlertTitle_.isEmpty() && dock.badgeText_->text().contains("Preview"),"simulations are visually identified and leave real alerts untouched");checkState(dock.alertPreviewMetric_==(i==6?-1:i<2 || i==5?1:i==2?3:5),"preview highlights the offending stat");}
   dock.findChild<QPushButton*>("stopAlertPreview")->click();checkState(dock.previewAlertTitle_.isEmpty() && dock.badgeText_->isHidden(),"stop preview restores real panel");
   checkState(dock.findChild<QComboBox*>("graphDisplay")==nullptr,"duplicate stats display selector removed");
   dock.place(dock.badge_,"");QApplication::processEvents();
@@ -1329,20 +1445,25 @@ struct LookoutTestAccess {
   auto *opacity=dock.findChild<QSpinBox*>("backgroundOpacity");checkState(opacity!=nullptr,"panel opacity control available");opacity->setValue(40);dock.applyPanelAppearance();
   QImage translucent(dock.badge_->size(),QImage::Format_ARGB32_Premultiplied);translucent.fill(Qt::transparent);dock.badge_->render(&translucent,QPoint(),QRegion(dock.badge_->rect()),QWidget::DrawWindowBackground|QWidget::DrawChildren|QWidget::IgnoreMask);
   const QPoint opacityPoint=dock.stats_->mapTo(dock.badge_,QPoint(dock.stats_->width()/2,dock.stats_->height()-4));const int alpha=translucent.pixelColor(opacityPoint).alpha();checkState(alpha>=100 && alpha<=104 && dock.badge_->windowOpacity()==1.0,"opacity affects background without fading foreground");opacity->setValue(100);dock.applyPanelAppearance();
-  auto *blur=dock.findChild<QSpinBox*>("blurAmount");
-  checkState(blur && blur->minimum()==0 && blur->maximum()==100 &&
-             !dock.findChild<QCheckBox*>("backgroundBlur"),"one 0–100 control sets backdrop blur");
-  blur->setValue(42);checkState(dock.settings_.value("blurAmount").toInt()==42,"blur amount persists");
-  blur->setValue(0);checkState(!dock.badge_->property("clipBlur").toBool(),"zero disables backdrop blur");
-  bool antialiased=false;for(int y=0;y<8;++y)for(int x=0;x<8;++x){const auto alpha=surface.pixelColor(dock.stats_->mapTo(dock.badge_,QPoint(x,y))).alpha();if(alpha>0 && alpha<255)antialiased=true;}checkState(antialiased,"rounded card edges retain smooth fractional alpha");
-  format(dock,1);dock.settings_.setValue("iconVisible/storage",true);dock.settings_.setValue("iconVisible/encoder",true);dock.settings_.setValue("iconVisible/network",true);dock.refreshPanel();dock.previewAlert(2);const auto targetCards=dock.glowTargets();const QRectF encoderCard=dock.graphs_->metricRect(1).translated(dock.graphs_->mapTo(dock.badge_,QPoint()));checkState(targetCards.size()==2 && targetCards.contains(encoderCard),"encoder preview glows only stats and encoder graph cards");checkState(!targetCards.contains(dock.graphs_->metricRect(0).translated(dock.graphs_->mapTo(dock.badge_,QPoint()))),"unrelated disk graph never glows for encoder preview");
+  checkState(!dock.findChild<QSpinBox*>("blurAmount"),"background blur control is removed");
+  bool antialiased=false;
+  for(int y=0;y<8;++y)for(int x=0;x<8;++x){
+   const auto cornerAlpha=surface.pixelColor(dock.stats_->mapTo(dock.badge_,QPoint(x,y))).alpha();
+   antialiased|=cornerAlpha>0 && cornerAlpha<255;
+  }
+  checkState(antialiased,"rounded card edges retain fractional alpha");
+  format(dock,1);
+  for(const auto *metric:{"storage","encoder","network"})dock.settings_.setValue(QString("iconVisible/")+metric,true);
+  dock.refreshPanel();
+  dock.previewAlert(2);
+  checkState(dock.statValues_[3]->styleSheet().contains(dock.warningColor(1).name()),"encoder preview colors the affected reading");
   dock.setEditMode(true);
   auto *independent=dock.findChild<QCheckBox*>("independentCards");checkState(independent!=nullptr,"independent card editing option");independent->setChecked(true);checkState(dock.independentLayout_ && dock.stats_->parentWidget()==dock.information_ && !dock.information_->layout()->isEnabled() && dock.graphViews_[1]->samples().size()==dock.graphs_->samples().size(),"independent cards keep their parent and graph views share history");
   QWidget *dragTarget=dock.statNames_[1];const QPointF local=dragTarget->rect().center(),global=dragTarget->mapToGlobal(local.toPoint());QMouseEvent dragPress(QEvent::MouseButtonPress,local,global,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(dragTarget,&dragPress);QMouseEvent dragMove(QEvent::MouseMove,local+QPointF(18,24),global+QPointF(18,24),Qt::NoButton,Qt::LeftButton,Qt::NoModifier);QApplication::sendEvent(dragTarget,&dragMove);QMouseEvent dragRelease(QEvent::MouseButtonRelease,local+QPointF(18,24),global+QPointF(18,24),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);QApplication::sendEvent(dragTarget,&dragRelease);checkState(dock.settings_.value("cardPositions").toMap().contains("stats") && !dock.dragging_,"dragging a stat label persists its independent card position");
   auto positions=dock.settings_.value("cardPositions").toMap();positions["stats"]=QPointF(.2,.3);dock.settings_.setValue("cardPositions",positions);dock.place(dock.badge_,"");checkState(dock.cardGeometry_.contains("stats") && dock.cardGeometry_.contains("encoder"),"independent card geometry stays addressable");independent->setChecked(false);checkState(dock.information_->layout()->isEnabled() && dock.graphViews_[1]->isHidden(),"grouped layout resumes automatic placement");dock.findChild<QPushButton*>("stopAlertPreview")->click();format(dock,0);
-  checkState(dock.dockOrder_.size()==6 &&
+  checkState(dock.dockOrder_==dock.defaultDockOrder() &&
    dock.findChild<QPushButton*>("panelControls")->menu(),
-   "dock contains six default controls including the Panels menu");
+   "the default dock is compact and the optional Panels menu remains available");
   checkState(!dock.dialog_->findChild<QComboBox*>("statsDisplay") && dock.dialog_->findChild<QGroupBox*>("metrics"),"Metrics and Graphs replace the old display-specific controls");dock.settings_.setValue("panelMode",0);format(dock,5);checkState(dock.panelMode()==0,"presentation does not override panel visibility");dock.settings_.setValue("panelMode",1);format(dock,0);
   checkState(!dock.dialog_->findChild<QComboBox*>("animationStyle") && !dock.dialog_->findChild<QPushButton*>("previewMotion"),"transition settings removed");
   dock.settings_.setValue("showBitrate",false);dock.refreshPanel();checkState(dock.statNames_[LookoutDock::BitrateStat]->isHidden(),"bitrate reading has its own toggle");dock.settings_.setValue("showBitrate",true);dock.refreshPanel();
@@ -1350,21 +1471,45 @@ struct LookoutTestAccess {
   qaSettings(dock);universalMetrics(dock);styleMatrix(dock);
   const auto geometry=dock.badge_->geometry();const auto mask=dock.badge_->mask();for(int i=0;i<5;++i)dock.place(dock.badge_,"");checkState(dock.badge_->geometry()==geometry && dock.badge_->mask()==mask,"unchanged refresh preserves geometry and rounding");
  }
+ static void dockChromeSnapshots(LookoutDock &dock,const QString &directory){
+  if(directory.isEmpty())return;
+  dock.prepareDockChrome();
+  dock.show();
+  auto capture=[&](const char *file,int width,bool labels,const QString &status,const QString &reason){
+   dock.setDockLabels(labels);
+   dock.resize(width,dock.minimumHeight());
+   dock.setDockStatus(status,reason);
+   dock.layoutDockActions();
+   dock.resize(width,dock.minimumHeight());
+   QApplication::processEvents();
+   const QRect bounds=dock.rect();
+   const QRect statusRect=dock.dockStatus_->geometry();
+   checkState(bounds.contains(statusRect),"dock status stays inside its surface");
+   checkState(statusRect.center().x()==bounds.center().x() &&
+    dock.dockStatus_->alignment().testFlag(Qt::AlignHCenter),"dock status is centered above the controls");
+   for(const auto &id:dock.dockOrder_){
+    const auto rect=dock.dockButtons_.value(id)->geometry();
+    checkState(bounds.contains(rect) && !rect.intersects(statusRect),"dock controls stay inside their surface and clear the status");
+   }
+   checkState(dock.grab().save(directory+"/"+file),"capture the production dock without desktop interaction");
+  };
+  const bool previousLabels=dock.dockShowsLabels();
+  capture("native-dock-wide.png",410,false,"Showing",{});
+  capture("native-dock-narrow.png",86,false,"Paused","Panels paused during exclusive fullscreen");
+  capture("native-dock-labels.png",440,true,"Showing",{});
+  dock.setDockLabels(previousLabels);
+ }
  static void capturePanel(LookoutDock &dock,const QString &path){
   dock.setEditMode(false);dock.settings_.setValue("panelWidth",520);dock.settings_.setValue("thumbnailPosition",1);dock.settings_.setValue("showThumbnail",false);dock.metricsVisible_=true;dock.settings_.setValue("panelMode",1);dock.dismissAlert();
   format(dock,0);dock.refreshPanel();QApplication::processEvents();checkState(dock.badge_->grab().save(path),"notification layout screenshot");
-  format(dock,1);for(int preset=0;preset<9;++preset){dock.settings_.setValue("graphAppearance",preset);dock.refreshPanel();QApplication::processEvents();dock.place(dock.badge_,"");checkState(dock.graphs_->mapTo(dock.badge_,dock.graphs_->rect().bottomRight()).y()<dock.badge_->height(),"all graph cards fit inside the panel");checkState(dock.badge_->grab().save(path+QString(".design%1.png").arg(preset)),"whole panel design screenshot");if(preset==8){for(int mode:{1,2}){dock.settings_.setValue("logoTheme",mode);dock.refreshPanel();QApplication::processEvents();checkState(dock.badge_->grab().save(path+QString(".lookout-%1.png").arg(mode==1?"day":"night")),"lookout day and night previews");}}}dock.badge_->hide();dock.settings_.setValue("panelWidth",480);dock.settings_.setValue("thumbnailPosition",3);
- }
- static void captureBlur(LookoutDock &dock,const QString &path){
-  class Checker final:public QWidget{void paintEvent(QPaintEvent*)override{QPainter p(this);for(int y=0;y<height();y+=8)for(int x=0;x<width();x+=8)p.fillRect(x,y,8,8,((x+y)/8)%2?QColor("#ffffff"):QColor("#000000"));}};
-  Checker checker;checker.setWindowFlags(Qt::Tool|Qt::WindowStaysOnTopHint);checker.setGeometry(100,100,900,600);checker.show();
-  dock.dialog_->hide();dock.settings_.setValue("showInCaptures",true);dock.settings_.setValue("showThumbnail",false);dock.metricsVisible_=true;format(dock,1);dock.settings_.setValue("panelMode",1);dock.settings_.setValue("backgroundOpacity",30);dock.settings_.setValue("customPosition",true);dock.settings_.setValue("positionX",140);dock.settings_.setValue("positionY",160);dock.dismissAlert();
-  for(int mode=0;mode<2;++mode){dock.settings_.setValue("blurAmount",mode*100);dock.refreshPanel();dock.badge_->raise();QEventLoop loop;QTimer::singleShot(600,&loop,&QEventLoop::quit);loop.exec();const QRect r=dock.badge_->geometry();checkState(QGuiApplication::primaryScreen()->grabWindow(0,r.x(),r.y(),r.width(),r.height()).save(path+QString(".blur%1.png").arg(mode)),"Windows compositor blur visual capture");}
-  dock.settings_.setValue("showInCaptures",false);dock.refreshPanel();
-#ifdef _WIN32
-  int privateCards=0;EnumWindows([](HWND hwnd,LPARAM data)->BOOL{wchar_t name[64]{};GetClassNameW(hwnd,name,64);if(wcscmp(name,L"LookoutCardBackdrop")==0){DWORD affinity=0;checkState(GetWindowDisplayAffinity(hwnd,&affinity) && affinity==WDA_EXCLUDEFROMCAPTURE,"blur card inherits private capture exclusion");++*reinterpret_cast<int*>(data);}return TRUE;},reinterpret_cast<LPARAM>(&privateCards));checkState(privateCards>=3,"native blur card surfaces tested");
-#endif
-  dock.badge_->hide();checker.hide();
+  format(dock,1);
+  for(const auto &theme:LookoutVisuals::themeIds())for(int mode:{1,2}){
+   dock.settings_.setValue("panelDesign",theme);dock.settings_.setValue("logoTheme",mode);
+   dock.refreshPanel();QApplication::processEvents();dock.place(dock.badge_,"");
+   checkState(dock.graphs_->mapTo(dock.badge_,dock.graphs_->rect().bottomRight()).y()<dock.badge_->height(),"all graph cards fit inside the panel");
+   checkState(dock.badge_->grab().save(path+"."+theme+(mode==1?"-light.png":"-dark.png")),"whole panel theme screenshot");
+  }
+  dock.badge_->hide();dock.settings_.setValue("panelWidth",480);dock.settings_.setValue("thumbnailPosition",3);
  }
  static void checkState(bool value,const char *message){if(!value){std::fprintf(stderr,"FAIL: %s\n",message);std::exit(1);}}
 };
@@ -1446,15 +1591,18 @@ int main(int argc,char **argv){
    check(dialog->findChild<QTabWidget*>()->count()==4,"settings consolidate graphs under Appearance");
    check(dialog->grab().save(qEnvironmentVariable("LOOKOUT_SCREENSHOT")+".settings.png"),"settings screenshot");dock.hide();
   }
-  if(qEnvironmentVariableIsEmpty("LOOKOUT_BLUR_CAPTURE")){LookoutTestAccess::exercise(dock);}
+  LookoutTestAccess::exercise(dock);
   LookoutTestAccess::iconMode(dock);
   LookoutTestAccess::alertPresentation(dock);
   LookoutTestAccess::panelSorting(dock);
+  LookoutTestAccess::audioLevels(dock);
+  LookoutTestAccess::hoverModes(dock);
+  LookoutTestAccess::panelWarning(dock);
+  LookoutTestAccess::dockChromeSnapshots(dock,qEnvironmentVariable("LOOKOUT_QA_SNAPSHOTS"));
   if(gpu && !qEnvironmentVariableIsEmpty("LOOKOUT_REPLAY_QA"))LookoutTestAccess::realReplay(dock);
   if(gpu && qEnvironmentVariableIsEmpty("LOOKOUT_QUICK_QA"))LookoutTestAccess::nativePanels(dock,qEnvironmentVariable("LOOKOUT_GPU_CAPTURE"));
   if(gpu)LookoutTestAccess::quickMigration(dock);
   if(!qEnvironmentVariableIsEmpty("LOOKOUT_SCREENSHOT"))LookoutTestAccess::capturePanel(dock,qEnvironmentVariable("LOOKOUT_SCREENSHOT")+".panel.png");
-  if(!qEnvironmentVariableIsEmpty("LOOKOUT_BLUR_CAPTURE")){LookoutTestAccess::captureBlur(dock,qEnvironmentVariable("LOOKOUT_BLUR_CAPTURE"));}
   streaming=true;cb(OBS_FRONTEND_EVENT_STREAMING_STARTED,context);QApplication::processEvents();check(outputReads>0,"active output sampled");
   ready=false;cb(OBS_FRONTEND_EVENT_SCRIPTING_SHUTDOWN,context);const int before=reads;
   check(!dock.isEnabled() && !LookoutTestAccess::sampling(dock),"controls and sampler disabled during shutdown");
@@ -1462,6 +1610,12 @@ int main(int argc,char **argv){
   cb(OBS_FRONTEND_EVENT_EXIT,context);
  }
  check(cb==nullptr,"unregistered callback");
+ {
+  LookoutDock startup(temp.filePath("renderer-gate.ini"));
+  ready=true;
+  LookoutTestAccess::rendererStartupGate(startup,temp.filePath("missing-lookout-ui.exe"));
+  ready=false;
+ }
  {
   QSettings legacy(temp.filePath("legacy-metrics.ini"),QSettings::IniFormat);
   legacy.setValue("statsDisplay",6);
@@ -1481,10 +1635,10 @@ int main(int argc,char **argv){
   legacy.setValue("backgroundBlur",enabled);legacy.setValue("blurAmount",30);legacy.sync();
   LookoutDock migrated(legacy.fileName());
   legacy.sync();
-  check(!legacy.contains("backgroundBlur") && legacy.value("blurAmount").toInt()==(enabled?30:0),
-        "legacy blur preferences migrate to the single amount control");
+  check(!legacy.contains("backgroundBlur") && !legacy.contains("blurAmount"),
+        "obsolete backdrop settings are discarded");
  }
- if(qEnvironmentVariableIsEmpty("LOOKOUT_BLUR_CAPTURE")){
+ {
   LookoutDock reopened(temp.filePath("lookout.ini"));reopened.openSettings();
   check(reopened.findChild<QComboBox*>("thumbnailPosition")->currentIndex()==3,"thumbnail placement restored");
   check(reopened.findChild<QComboBox*>("Corner")->currentIndex()==2,"notification placement restored");

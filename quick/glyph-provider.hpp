@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include <QFile>
 #include <QPainter>
 #include <QQuickImageProvider>
 #include <QRegularExpression>
@@ -21,7 +22,9 @@ public:
   QImage image(target.boundedTo(QSize(512,512)),QImage::Format_ARGB32_Premultiplied);
   image.fill(Qt::transparent);
   const QString theme=fields.value(2)=="dark"?"dark/":"light/";
-  QSvgRenderer svg(":/lookout/icons/"+theme+name+".svg");
+  const QString shared=":/quick/settings-icons/"+name+".svg";
+  const QString themed=":/lookout/icons/"+theme+name+".svg";
+  QSvgRenderer svg(QFile::exists(shared)?shared:QFile::exists(themed)?themed:":/lookout/icons/"+name+".svg");
   QPainter painter(&image);
   painter.setRenderHint(QPainter::Antialiasing);
   svg.render(&painter);
