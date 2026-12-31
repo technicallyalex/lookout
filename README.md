@@ -7,7 +7,7 @@
   </picture>
 </h1>
 
-An OBS plugin with customizable overlays to show the Preview, statics, graphs, and alerts while gaming.  Primarily designed for folks using OBS with a single monitor setup, lookout gives you a real-time look at what OBS is doing when it's hidden behind a game or other full screen applications.  It features rich customization, including the option to hide it from your OBS preview, recordings, and streams.
+An OBS plugin with customizable overlays to show the Preview, stats, graphs, and alerts while gaming.  Primarily designed for folks using OBS with a single monitor setup, lookout gives you a real-time look at what OBS is doing when it's hidden behind a game or other full screen applications.  It features rich customization, including the option to hide it from your OBS preview, recordings, and streams.
 
 ![lookout overlay with a scene thumbnail, a stats card, and a chart comparing recording and streaming bitrate](docs/images/overlay.png)
 
@@ -21,7 +21,7 @@ An OBS plugin with customizable overlays to show the Preview, statics, graphs, a
 - **Automatic alerts.** Get a warning when free space on the recording drive reaches your chosen percentage and a critical alert when the drive is full. lookout also monitors encoding lag and stream connection issues, and clears problem alerts when conditions recover.
 - **Make it fit your setup.** Move and resize cards, snap them to each other or the screen edges, and save layouts as presets. Choose a neutral, pastel, or vibrant panel theme and adjust chart styles and opacity. Pick Instant, Fade, Flash, Slide, Blur, or Fall for show and hide transitions. In Fall mode, the panel group bounces off the display edges as it exits.
 - **Control it from OBS.** See overlay status in the dock, customize its buttons to show or hide panels and cycle positions or presets, and assign shortcuts through OBS’s hotkey system.
-- **Arrange and hide panels.** Drag the panel order list to arrange stats, alerts, icons, graphs, and the thumbnail. On the desktop, **Hide on hover** can hide the hovered panel or all panels using the selected transition.
+- **Arrange and hide panels.** Drag the panel order list to arrange stats, alerts, icons, graphs, and the thumbnail. **Hide on hover** hides one panel or all panels using the selected transition. In RC11 and later, try **Use hidden Windows pointer** under **Overlay → Visibility** if a game draws its own cursor and still moves the Windows pointer.
 - **Update from settings.** Check for new releases in About, read the patch notes, and download a verified installer that runs after OBS closes.
 - **Designed for low overhead.** The thumbnail uses a shared GPU texture and pauses live frame transfers when hidden. The overlay runs outside the game process.
 
@@ -36,7 +36,7 @@ An OBS plugin with customizable overlays to show the Preview, statics, graphs, a
 
 **Panel detail** defaults to **Full**, which uses your chosen thumbnail, stats, graphs, and volume meters. **Minimal** combines recording status, recording disk space, and the first selected OBS mixer source in one strip, with a live thumbnail if enabled. **Icons** shows the same readings visually and marks active alerts with a warning symbol. Full keeps its panel selections when you switch views.
 
-**Alerts** lets you set the recording drive’s low-space percentage, choose which alerts to show, and preview them. Every theme supplies warning and critical text and indicator colors. Use **Alerts → Alert colors** to customize or restore them for the current theme and appearance.
+**Alerts** lets you set the recording drive’s low-space percentage, choose which alerts to show, and preview them. Every theme supplies warning and critical text and indicator colors. Use **Alerts → Show alert colors** to customize or restore them for the current theme and appearance.
 
 ![Alert settings with recording drive thresholds and alert preview controls](docs/images/alert-settings.png)
 
@@ -59,9 +59,10 @@ Use the installer when upgrading from Release Candidate 1. It replaces the earli
 
 ## Use
 
-1. Open **Tools → lookout Settings** to choose what to show and when.
-2. Open **Docks → lookout** to toggle the panels or open settings. Add more dock buttons under **Controls → Dock buttons**.
-3. In **Overlay → Placement**, turn on **Edit panel placement** to drag or resize the cards. Save the layout as a preset if you want to switch back to it later.
+1. Open **Tools → lookout Settings → Alerts**. Select **Preview** beside **Low free space** to see a sample alert for 10 seconds.
+2. Under **Overlay → Visibility**, **Panel visibility** defaults to **Alerts only**. Choose **Always** to keep the panels visible. **Off** disables panels and alerts.
+3. Open **Docks → lookout** to toggle the panels or open settings. Add more dock buttons under **Controls → Dock buttons**.
+4. In **Overlay → Placement**, turn on **Edit panel placement** to drag or resize the cards. Save the layout as a preset if you want to switch back to it later.
 
 **Overlay missing in-game?** When lookout has panels to show but cannot display them, hover over its warning icon in the Windows notification area for the reason. Try borderless fullscreen first. If you use OBS Display Capture, see [Game and capture compatibility](#game-and-capture-compatibility) for the capture methods that can hide the overlay.
 

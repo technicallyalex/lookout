@@ -176,8 +176,27 @@ QString QuickPanelBridge::panelUnderPointer(const QJsonObject &scene) const {
 #ifdef _WIN32
  if(!dock_->settings_.value("hideOnHover",false).toBool() || !scene["visible"].toBool() ||
     scene["edit"].toBool() || transitionPreviewActive())return {};
+ CURSORINFO cursor{sizeof(cursor)};
+ if(!GetCursorInfo(&cursor))return {};
+ // A game can confine a usable menu cursor to its window. Only a point lock
+ // indicates that the pointer cannot move independently of the camera.
+ RECT clip{};
+ const bool locked=GetClipCursor(&clip) && clip.right-clip.left<=1 && clip.bottom-clip.top<=1;
+ return hoverTarget(scene,QCursor::pos(),hoveredCard_,cursor.flags,locked,
+                    dock_->settings_.value("hoverHiddenPointer",false).toBool());
+#else
+ Q_UNUSED(scene);
+ return {};
+#endif
+}
+QString QuickPanelBridge::hoverTarget(const QJsonObject &scene,QPoint screenPosition,const QString &previous,
+                                     unsigned cursorFlags,bool cursorLocked,bool useHiddenPointer){
+ // Some games draw the cursor themselves while continuing to move the Windows pointer.
+ // A suppressed pointer (touch or pen) must remain distinct from a hidden one.
+ const bool usable=cursorFlags==CURSOR_SHOWING || (cursorFlags==0 && useHiddenPointer);
+ if(!usable || cursorLocked || !scene["visible"].toBool() || scene["edit"].toBool())return {};
  const auto bounds=scene["bounds"].toObject();
- const QPoint pointer=QCursor::pos()-QPoint(bounds["x"].toInt(),bounds["y"].toInt());
+ const QPoint pointer=screenPosition-QPoint(bounds["x"].toInt(),bounds["y"].toInt());
  QString selected,nearby;
  const auto cards=scene["cards"].toArray();
  for(int index=cards.size()-1;index>=0;--index){
@@ -185,23 +204,9 @@ QString QuickPanelBridge::panelUnderPointer(const QJsonObject &scene) const {
   const QString key=hoverCardKey(card);
   const QRect area(card["x"].toInt(),card["y"].toInt(),card["w"].toInt(),card["h"].toInt());
   if(area.contains(pointer)){selected=key;break;}
-  if(key==hoveredCard_ && area.adjusted(-4,-4,4,4).contains(pointer))nearby=key;
+  if(key==previous && area.adjusted(-4,-4,4,4).contains(pointer))nearby=key;
  }
- if(selected.isEmpty())selected=nearby;
- if(selected.isEmpty())return {};
- CURSORINFO cursor{sizeof(cursor)};
- if(!GetCursorInfo(&cursor) || !(cursor.flags&CURSOR_SHOWING))return {};
- const HWND foreground=GetForegroundWindow();
- RECT window{};MONITORINFO monitor{sizeof(monitor)};
- if(foreground && !IsIconic(foreground) && GetWindowRect(foreground,&window) &&
-    GetMonitorInfoW(MonitorFromWindow(foreground,MONITOR_DEFAULTTONEAREST),&monitor) &&
-    window.left<=monitor.rcMonitor.left && window.top<=monitor.rcMonitor.top &&
-    window.right>=monitor.rcMonitor.right && window.bottom>=monitor.rcMonitor.bottom)return {};
- return selected;
-#else
- Q_UNUSED(scene);
-#endif
- return {};
+ return selected.isEmpty()?nearby:selected;
 }
 bool QuickPanelBridge::applyHoverVisibility(QJsonObject &scene,const QString &hoveredCard,bool hideAll){
  auto cards=scene["cards"].toArray();

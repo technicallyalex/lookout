@@ -20,7 +20,7 @@
 namespace {
 const QMap<QString, bool> switches{
  {"showBitrate",true},{"showAlertIcon",true},{"audioLevels",false},{"audioDbScale",false},
- {"showInCaptures",false},
+ {"showInCaptures",false},{"hoverHiddenPointer",false},
  {"independentCards",false},{"snapCards",true},{"snapScreen",true},
  {"storage",true},{"encoder",true},{"network",true},{"lifecycle",true}
 };

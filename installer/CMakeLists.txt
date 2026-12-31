@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.28)
 project(LookoutInstaller LANGUAGES CXX RC)
-set(LOOKOUT_SETUP_VERSION "1.0.0-rc.10" CACHE STRING "Version displayed by setup")
+set(LOOKOUT_SETUP_VERSION "1.0.0-rc.11" CACHE STRING "Version displayed by setup")
 if(NOT LOOKOUT_SETUP_VERSION MATCHES "^[0-9A-Za-z.+-]+$")
  message(FATAL_ERROR "Invalid setup version")
 endif()

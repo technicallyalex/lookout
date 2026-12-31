@@ -3,7 +3,7 @@ param(
     [Parameter(Mandatory)] [string] $QtSdk,
     [Parameter(Mandatory)] [string] $CrtDir,
     [Parameter(Mandatory)] [string] $QtLicenseDir,
-    [string] $Version = '1.0.0-rc.10'
+    [string] $Version = '1.0.0-rc.11'
 )
 $ErrorActionPreference = 'Stop'
 if ($Version -notmatch '^[0-9A-Za-z.+-]+$') { throw 'Invalid package version.' }
@@ -47,7 +47,7 @@ New-Item -ItemType Directory -Path (Join-Path $ui 'licenses') | Out-Null
 foreach ($name in 'LGPL-3.0-only.txt','GPL-3.0-only.txt','GPL-2.0-only.txt') { Copy-Item -LiteralPath (Join-Path $QtLicenseDir $name) -Destination (Join-Path $ui 'licenses') }
 $manifest = [ordered]@{
     version = $Version
-    build = '2026-12-23-rc10'
+    build = '2026-12-31-rc11'
     builtUtc = [DateTime]::UtcNow.ToString('o')
     dllSha256 = (Get-FileHash -LiteralPath (Join-Path $payload 'lookout.dll')).Hash
     rendererSha256 = (Get-FileHash -LiteralPath (Join-Path $ui 'lookout-ui.exe')).Hash

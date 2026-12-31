@@ -223,7 +223,7 @@ GridLayout {
             }
             Repeater {
                 model: [
-                    {title:"Why are my panels hidden?", icon:"hide", help:"In Overlay, check Show panels, capture privacy, and Hide on hover. In Panels, make sure at least one panel is enabled."},
+                    {title:"Why are my panels hidden?", icon:"hide", help:"In Overlay → Visibility, set Panel visibility to Always to keep panels on screen. Alerts only shows panels for alerts and enabled output notices. Off disables alerts. Check Hide on hover and Capture privacy, then enable at least one panel in Panels."},
                     {title:"Using Display Capture", icon:"capture", help:"For private panels, select Windows 10 (1903 and up) in the Display Capture source properties. Automatic or Legacy (DXGI) can pause private panels. lookout leaves OBS sources and scenes as configured."},
                     {title:"Playing in fullscreen", icon:"display", help:"Use borderless fullscreen if lookout pauses in exclusive fullscreen."}
                 ]

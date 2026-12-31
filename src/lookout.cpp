@@ -66,6 +66,7 @@
 #endif
 namespace {
 constexpr int SessionNoticeMs = 6000;
+constexpr int AlertReminderMs = 60000;
 constexpr double EncodingWarningPercent = 2.0;
 constexpr double NetworkWarningPercent = 2.0;
 constexpr double BytesPerGiB = 1073741824.0;
@@ -1009,6 +1010,7 @@ void LookoutDock::refreshPanel(){
  if(panelMode()==2){
   dismiss_.stop();
   alerts_.clear();
+  dismissedAlerts_.clear();
   syncActiveAlerts();
   sessionNotice_=false;
   storageAlert_=StorageAlert::None;
@@ -1076,18 +1078,39 @@ void LookoutDock::refreshPanel(){
  if(!contentVisible || idleHidden){hidePanel();return;}place(badge_,"");presentPanel();
 }
 
-void LookoutDock::dismissAlert(){dismiss_.stop();alerts_.clear();alertActive_=false;sessionNotice_=false;refreshPanel();}
+void LookoutDock::dismissAlert(){
+ dismiss_.stop();
+ for(auto it=alerts_.cbegin();it!=alerts_.cend();++it){
+  if(it->ongoing) dismissedAlerts_.insert(it.key(),{it.value(),QDeadlineTimer(AlertReminderMs)});
+ }
+ alerts_.clear();
+ syncActiveAlerts();
+ sessionNotice_=false;
+ refreshPanel();
+}
+void LookoutDock::restoreDismissedAlerts(){
+ // Run after sampling so a recovery on the reminder tick wins.
+ for(auto it=dismissedAlerts_.begin();it!=dismissedAlerts_.end();){
+  if(!it->reminder.hasExpired()){++it;continue;}
+  alerts_.insert(it.key(),it->alert);
+  if(lastAlertTitle_.isEmpty())lastAlertTitle_=it.key();
+  it=dismissedAlerts_.erase(it);
+ }
+ syncActiveAlerts();
+}
 void LookoutDock::syncActiveAlerts(){
  alertActive_=!alerts_.isEmpty();
  if(!alerts_.contains(lastAlertTitle_))lastAlertTitle_=alertActive_?alerts_.lastKey():QString{};
 }
 void LookoutDock::clearAlert(const QString &title){
+ dismissedAlerts_.remove(title);
  if(alerts_.remove(title))syncActiveAlerts();
 }
 void LookoutDock::notify(const QString &title,const QString &text,bool critical,bool ongoing){
  if(!ready_ || panelMode()==2)return;
  if(title=="Session update")sessionNotice_=true;
  else{
+  dismissedAlerts_.remove(title);
   alerts_.insert(title,{text,critical,ongoing});
   lastAlertTitle_=title;
   alertActive_=true;
@@ -1186,6 +1209,8 @@ void LookoutDock::tick(){
   (encoderSampleValid_?percent>=EncodingWarningPercent:output && output==lastOutput_ && encoderAlarm_);
  encoderText_=output?QString("Encoder · %1% skipped in last sample").arg(percent,0,'f',1):"Encoder · idle";
  if(issue && !encoderAlarm_)notify("Encoder overload",encoderText_,true,true);
+ if(issue && encoderSampleValid_ && dismissedAlerts_.contains("Encoder overload"))
+  dismissedAlerts_["Encoder overload"].alert.text=encoderText_;
  if(!issue)clearAlert("Encoder overload");
  encoderAlarm_=issue; lastTotal_=total;lastSkipped_=skipped;
  if(lastOutput_)obs_output_release(lastOutput_);lastOutput_=output;
@@ -1195,6 +1220,7 @@ void LookoutDock::tick(){
  const int dropped=stream?obs_output_get_frames_dropped(stream):0;
  const bool reconnecting=stream && obs_output_reconnecting(stream);
  sampleNetwork(totalFrames,dropped,reconnecting,stream && stream==lastStream_,stream!=nullptr);
+ restoreDismissedAlerts();
  if(lastStream_)obs_output_release(lastStream_);lastStream_=stream;
  graphs_->append({historyClock_.elapsed(),{freeBytes_>=0?double(freeBytes_)/(1024*1024*1024):NAN,
   encoderSampleValid_?encoderPercent_:NAN,networkSampleValid_?networkPercent_:NAN,
@@ -1219,7 +1245,12 @@ void LookoutDock::sampleNetwork(int totalFrames,int dropped,bool reconnecting,bo
  if(!disconnected)clearAlert("Stream disconnected");
  if(!bad)clearAlert("Stream quality degraded");
  if(disconnected && !reconnectAlarm_)notify("Stream disconnected","OBS is attempting to reconnect to the streaming server.",true,true);
- if(bad && !networkAlarm_)notify("Stream quality degraded",QString("%1% of frames dropped in the last sample. Check the connection or lower the streaming bitrate.").arg(loss,0,'f',1),true,true);
+ if(bad && networkSampleValid_){
+  const auto detail=QString("%1% of frames dropped in the last sample. Check the connection or lower the streaming bitrate.").arg(loss,0,'f',1);
+  if(!networkAlarm_)notify("Stream quality degraded",detail,true,true);
+  else if(dismissedAlerts_.contains("Stream quality degraded"))
+   dismissedAlerts_["Stream quality degraded"].alert.text=detail;
+ }
  if(monitor && active && !disconnected && reconnectAlarm_)notify("Stream reconnected","Connection to the streaming server restored.");
  if(disconnected || !active)clearAlert("Stream reconnected");
  networkAlarm_=bad;reconnectAlarm_=disconnected;networkTotal_=totalFrames;networkDropped_=dropped;

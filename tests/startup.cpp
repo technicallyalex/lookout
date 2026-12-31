@@ -363,7 +363,7 @@ struct LookoutTestAccess {
   while(cursorHides-->0)ShowCursor(TRUE);
   checkState(visibleWithHiddenCursor,"a hidden game cursor leaves monitoring panels visible");
   hoverApp.setGeometry(QGuiApplication::primaryScreen()->geometry());wait(350);
-  checkState(dock.quick_->hoveredCard_.isEmpty(),"fullscreen foreground apps are exempt from hover hiding");
+  checkState(dock.quick_->hoveredCard_=="stats:stats","a visible game cursor hides the hovered card in borderless fullscreen");
   hoverApp.setGeometry(desktopWindow);wait(350);
   checkState(dock.quick_->hoveredCard_=="stats:stats","returning to a desktop window restores hover hiding");
   SetCursorPos(panelRect.left-24,hoverPoint.y);wait(350);
@@ -372,7 +372,7 @@ struct LookoutTestAccess {
   dock.settings_.setValue("hideOnHover",false);dock.quick_->publish();wait(300);
   checkState(dock.quick_->hoveredCard_.isEmpty(),"disabling hover hiding restores the card under the pointer");
   dock.dismissAlert();hoverApp.hide();SetForegroundWindow(previousForeground);SetCursorPos(savedPointer.x,savedPointer.y);
-  std::puts("PASS: individual card hover fading, game cursor and fullscreen exemptions, placement editing and surface restoration");
+  std::puts("PASS: individual card hover fading, visible and hidden game cursors, placement editing and surface restoration");
   dock.settings_.setValue("backgroundOpacity",100);
   dock.activateAction(1);dock.dismissAlert();wait(350);checkState(!IsWindowVisible(target.window),"Hide removes QML cards");dock.activateAction(0);wait(350);checkState(IsWindowVisible(target.window),"Show restores QML panels immediately");
   dock.alertPreviewUntil_=0;dock.settings_.setValue("showInCaptures",true);dock.settings_.setValue("blurAmount",50);dock.settings_.setValue("showThumbnail",false);dock.settings_.setValue("panelWidth",320);dock.setEditMode(true);dock.refreshPanel();wait(250);const QPoint old=dock.badge_->pos(),start=dock.stats_->mapToGlobal(dock.stats_->rect().center());auto drag=[&](QString phase){dock.quick_->command({{"type","transform"},{"phase",phase},{"card","stats"},{"sx",start.x()},{"sy",start.y()},{"ex",start.x()+30},{"ey",start.y()+20}});};drag("begin");drag("move");checkState(dock.dragging_ && dock.badge_->pos()==old+QPoint(30,20),"QML window follows the pointer before release");drag("end");checkState(!dock.dragging_ && dock.badge_->pos()==old+QPoint(30,20),"QML drag commits with existing persistent placement controls");
@@ -810,6 +810,32 @@ struct LookoutTestAccess {
   dock.settings_.setValue("hideOnHover",true);
   checkState(dock.hoverHideMode()=="panel","existing hover settings keep the hovered-panel behavior");
   checkState(dock.setHoverHideMode("all") && dock.hoverHideMode()=="all","all panels is selectable");
+  QJsonObject game{{"visible",true},{"bounds",QJsonObject{{"x",-500},{"y",100}}},
+   {"cards",QJsonArray{QJsonObject{{"id","stats"},{"type","stats"},{"x",8},{"y",8},{"w",160},{"h",50}},
+                       QJsonObject{{"id","thumbnail"},{"type","thumbnail"},{"x",8},{"y",66},{"w",160},{"h",90}}}}};
+  const QPoint menuPointer(-450,130);
+  const auto target=QuickPanelBridge::hoverTarget(game,menuPointer,{},CURSOR_SHOWING,false);
+  checkState(target=="stats:stats","a visible game menu cursor targets a card on a secondary display");
+  checkState(QuickPanelBridge::hoverTarget(game,menuPointer,target,0,false).isEmpty() &&
+             QuickPanelBridge::hoverTarget(game,menuPointer,target,CURSOR_SHOWING,true).isEmpty(),
+             "hidden and point-locked game cursors restore all cards");
+  checkState(QuickPanelBridge::hoverTarget(game,{-450,160},target,CURSOR_SHOWING,false)==target &&
+             QuickPanelBridge::hoverTarget(game,{-450,163},target,CURSOR_SHOWING,false).isEmpty() &&
+             QuickPanelBridge::hoverTarget(game,{-450,180},target,CURSOR_SHOWING,false)=="thumbnail:thumbnail",
+             "hover retains its edge tolerance, restores on exit and switches cards");
+  checkState(QuickPanelBridge::hoverTarget(game,menuPointer,{},0,false,true)==target &&
+             QuickPanelBridge::hoverTarget(game,{-450,180},target,0,false,true)=="thumbnail:thumbnail" &&
+             QuickPanelBridge::hoverTarget(game,{-450,260},target,0,false,true).isEmpty(),
+             "opt-in hidden pointer targets cards, switches cards and restores them on exit");
+  checkState(QuickPanelBridge::hoverTarget(game,menuPointer,target,0,true,true).isEmpty() &&
+             QuickPanelBridge::hoverTarget(game,menuPointer,target,CURSOR_SUPPRESSED,false,true).isEmpty(),
+             "opt-in does not override point locks or touch suppression");
+  game["edit"]=true;
+  checkState(QuickPanelBridge::hoverTarget(game,menuPointer,target,CURSOR_SHOWING,false).isEmpty() &&
+             QuickPanelBridge::hoverTarget(game,menuPointer,target,0,false,true).isEmpty(),
+             "placement editing keeps the panels visible");
+  std::puts("PASS: hidden-pointer-policy");
+  std::puts("PASS: game-pointer-policy");
   QJsonObject scene{{"cards",QJsonArray{
    QJsonObject{{"id","stats"},{"type","stats"}},
    QJsonObject{{"id","thumbnail"},{"type","thumbnail"}},
@@ -1305,10 +1331,20 @@ struct LookoutTestAccess {
   dock.updateStorageAlert();
   checkState(dock.alerts_.contains("Storage running low") && !dock.alerts_["Storage running low"].critical,
              "recording disk warns exactly at the configured percentage");
+  dock.activateAction(LookoutDock::DockDismissAlerts);
+  dock.updateStorageAlert();
+  dock.restoreDismissedAlerts();
+  checkState(!dock.alertActive_ && dock.dismissedAlerts_.contains("Storage running low"),
+             "dismissal hides a continuing warning for one minute");
+  dock.dismissedAlerts_["Storage running low"].reminder.setRemainingTime(0);
+  dock.restoreDismissedAlerts();
+  checkState(dock.alertActive_ && dock.alerts_.contains("Storage running low"),
+             "a persistent storage warning returns after dismissal");
+  dock.dismissAlert();
   dock.freeBytes_=0;
   dock.updateStorageAlert();
   checkState(dock.alerts_.contains("Recording disk full") && dock.alerts_["Recording disk full"].critical &&
-             !dock.alerts_.contains("Storage running low"),"disk full replaces the warning with a critical alert");
+             dock.dismissedAlerts_.isEmpty(),"disk full immediately replaces a dismissed warning");
   dock.notify("Stream reconnected","Connection restored");
   dock.dismiss_.stop();
   QMetaObject::invokeMethod(&dock.dismiss_,"timeout",Qt::DirectConnection);
@@ -1318,9 +1354,18 @@ struct LookoutTestAccess {
   dock.updateStorageAlert();
   checkState(!dock.alerts_.contains("Recording disk full") && dock.alerts_.contains("Storage running low"),
              "freeing a small amount of space clears the full alert and restores the warning");
+  dock.dismissAlert();
   dock.freeBytes_=21LL*1024*1024*1024;
   dock.updateStorageAlert();
-  checkState(dock.alerts_.isEmpty() && !dock.alertActive_,"storage warnings clear automatically after recovery");
+  checkState(dock.dismissedAlerts_.isEmpty() && !dock.alertActive_,"recovery cancels the reminder");
+  dock.freeBytes_=20LL*1024*1024*1024;
+  dock.updateStorageAlert();
+  checkState(dock.alerts_.contains("Storage running low"),"a second threshold crossing alerts immediately");
+  dock.dismissAlert();
+  dock.settings_.setValue("panelMode",2);
+  dock.refreshPanel();
+  checkState(dock.dismissedAlerts_.isEmpty(),"turning panels off cancels pending reminders");
+  dock.settings_.setValue("panelMode",1);
   dock.freeBytes_=previousFree;dock.totalBytes_=previousTotal;dock.storageUnavailable_=storageWasUnavailable;
   if(polling)dock.timer_.start();
   dock.updateStats();checkState(dock.statNames_[1]->text()=="Disk space" && dock.statValues_[0]->text()=="Inactive","compact stats labels and OBS output status");
@@ -1412,10 +1457,16 @@ struct LookoutTestAccess {
   dock.sampleNetwork(100,0,false,false,true);
   dock.sampleNetwork(200,10,false,true,true);
   checkState(dock.alerts_.contains("Stream quality degraded"),"network loss notification");
-  dock.sampleNetwork(200,10,true,true,true);
+  dock.dismissAlert();
+  dock.sampleNetwork(300,15,false,true,true);
+  dock.dismissedAlerts_["Stream quality degraded"].reminder.setRemainingTime(0);
+  dock.restoreDismissedAlerts();
+  checkState(dock.alerts_.value("Stream quality degraded").text.contains("5.0%"),"reminders use current frame loss");
+  dock.notify("Storage running low","Low space",false,true);
+  dock.sampleNetwork(300,15,true,true,true);
   checkState(dock.alerts_.contains("Stream disconnected"),"reconnect notification");
   checkState(dock.alerts_.contains("Storage running low"),"simultaneous alerts retained");
-  dock.sampleNetwork(300,10,false,true,true);
+  dock.sampleNetwork(400,15,false,true,true);
   checkState(dock.alerts_.contains("Stream reconnected") && !dock.alerts_.contains("Stream disconnected") &&
              !dock.alerts_.contains("Stream quality degraded"),"network recovery replaces stale alerts with a short notice");
   dock.activateAction(0);
@@ -1632,11 +1683,15 @@ int main(int argc,char **argv){
  }
  for(const bool enabled:{false,true}){
   QSettings legacy(temp.filePath(enabled?"blur-on.ini":"blur-off.ini"),QSettings::IniFormat);
-  legacy.setValue("backgroundBlur",enabled);legacy.setValue("blurAmount",30);legacy.sync();
+  legacy.setValue("backgroundBlur",enabled);legacy.setValue("blurAmount",30);
+  legacy.setValue("glowEnabled",enabled);legacy.setValue("glowIntensity",80);
+  legacy.sync();
   LookoutDock migrated(legacy.fileName());
   legacy.sync();
   check(!legacy.contains("backgroundBlur") && !legacy.contains("blurAmount"),
         "obsolete backdrop settings are discarded");
+  check(!legacy.contains("glowEnabled") && !legacy.contains("glowIntensity"),
+        "obsolete alert glow settings are discarded");
  }
  {
   LookoutDock reopened(temp.filePath("lookout.ini"));reopened.openSettings();

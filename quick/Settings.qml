@@ -129,7 +129,10 @@ Control {
                 Object.assign(choiceStrip("panelMode","Panel visibility",["Alerts only","Always","Off"],null,false,true),
                     {note:"Off also turns off alerts."}),
                 Object.assign(choiceStrip("hoverHideMode","Hide on hover",["Off","Hovered panel","All panels"],
-                    ["off","panel","all"],false,true),{note:"Uses the selected transition. Fullscreen apps and placement editing keep panels visible."})]),
+                    ["off","panel","all"],false,true),{note:"Panels stay visible while editing placement."}),
+                toggle("hoverHiddenPointer","Use hidden Windows pointer",
+                    "For games that draw their own cursor. Hover also works during play if the hidden pointer moves.",
+                    v.hoverHideMode === "off")]),
             group("Capture privacy",[
                 toggle("showInCaptures","Include in recordings and streams"),
                 {kind:"status",label:state.captureStatus || "Private by default"},
@@ -219,18 +222,24 @@ Control {
                 Object.assign(disclosure("panelOrderOpen","panel order",[]),{panelOrder:root.panelOrderOpen})];
         case Settings.AlertsPage: return [
             group("Recording drive",[
+                {kind:"status",key:"alertsPaused",label:"Alerts are off",hidden:v.panelMode !== 2,
+                    note:"Your choices are saved. Set Panel visibility to Alerts only or Always to resume alerts."},
+                {kind:"link",key:"resumeAlerts",label:"Open panel visibility",hidden:v.panelMode !== 2,
+                    activate:() => root.openPage(Settings.OverlayPage)},
                 toggle("storage","Storage alerts","Monitors the drive OBS uses for recordings and warns if it becomes unavailable."),
                 number("storageWarningPercent","Warn at free space (%)",1,99,1,!v.storage),
-                alert(0,"Low free space","Shows when free space reaches the warning percentage."),
-                alert(5,"Disk full","Shows when no space is available to OBS.")]),
+                alert(0,"Low free space","Free space is at or below your warning level."),
+                alert(5,"Disk full","No space is available to OBS."),
+                {kind:"note",note:"Previews last 10 seconds, even when alerts are off."}]),
             group("Automatic alerts",[
-                Object.assign(toggle("encoder","Encoding lag","Warns when OBS skips frames due to encoding lag."),
+                Object.assign(toggle("encoder","Encoding lag","Warns if OBS skips at least 2% of frames in the last sample."),
                     {value:2,alertPreview:true}),
-                Object.assign(toggle("network","Stream connection","Reports dropped frames, disconnects, reconnections, and stream errors."),
+                Object.assign(toggle("network","Stream connection","Reports disconnects, reconnections, stream errors, and frame loss of 2% or more in the last sample."),
                     {value:4,alertPreview:true}),
                 toggle("lifecycle","Reveal panels on start or stop",
                     "Applies to recording, streaming, virtual camera, and replay buffer."),
-                {kind:"note",note:"Problem alerts clear when the issue resolves. Reconnection and output notices disappear automatically."}]),
+                {kind:"note",note:"Alerts clear when the problem ends. Dismissed alerts return after 1 minute if the problem continues. New problems appear immediately."},
+                {kind:"note",note:"Reconnection, stream error and output notices last 6 seconds."}]),
             disclosure("alertColorsOpen","alert colors",[
                 {kind:"color",key:"alertWarningColor",label:"Warning color"},
                 {kind:"color",key:"alertCriticalColor",label:"Critical alert color"},

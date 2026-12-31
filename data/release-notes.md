@@ -1,20 +1,10 @@
-### Panels and audio
+### In-game visibility
 
-- Choose **Full** for separate session and performance cards, **Minimal** for a compact strip with recording status, free disk space, and a selected audio source, or **Icons** for visual indicators. Full and Minimal share the same live thumbnail size.
-- Add a **Volume levels** panel, choose which OBS audio sources it shows, and turn on a color-coded dB scale in Full view.
-- Choose Filled area, Columns, or Sample dots for your charts. Set the labels and time range alongside each metric's graph size.
+- **Hide on hover** now works in fullscreen games that move the Windows pointer. Choose **Hovered panel** or **All panels** under **Overlay → Visibility**.
+- If a game draws its own cursor, turn on **Use hidden Windows pointer** in the same section. This option is off by default. A pointer locked to one spot won't hide your panels.
 
-### Settings and themes
+### Alerts
 
-- Compare panel styles in a live preview. Common choices are visible as buttons, and controls unavailable in your current view are dimmed.
-- Choose from six light and dark palettes or **Follow OBS**. The settings window follows your panel theme live, including the native title bar on Windows 11.
-- New docks start with **Toggle panels** and **Settings**. You can add and reorder buttons, and existing dock layouts carry over.
-
-### Alerts and visibility
-
-- Warnings and critical alerts tint the relevant readings and indicators. Each theme has its own alert colors, which you can preview and customize.
-- If lookout has panels to show but cannot display them, the Windows notification area shows a warning icon with the reason.
-
-### Installation
-
-- The redesigned Windows installer shows progress through verification and installation and preserves your settings and layouts when upgrading.
+- Dismissed alerts return after one minute if the problem continues. Recovery cancels the reminder. New problems, including a full recording drive, appear immediately.
+- When **Panel visibility** is **Off**, the Alerts page explains why monitoring is paused and links to the visibility setting. Your choices stay saved and previews still work.
+- Alert descriptions now show the frame-loss thresholds and how long notices and previews last.

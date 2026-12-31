@@ -309,6 +309,66 @@ Item {
             }
         }
 
+        function test_retiredControlsStayAbsent() {
+            const settings = createTemporaryObject(settingsComponent, fixture)
+            verify(settings)
+            for (let page = 0; page < settings.navigation.length; ++page) {
+                settings.openPage(page)
+                if (page === Lookout.Settings.AlertsPage)
+                    settings.alertColorsOpen = true
+                const tabs = page === Lookout.Settings.PanelsPage ? [0,1,2] : [-1]
+                for (const tab of tabs) {
+                    if (tab >= 0)
+                        settings.openPanelTab(tab)
+                    wait(0)
+                    for (const section of settings.sections) {
+                        for (const field of section.fields || []) {
+                            const key = field.key || ""
+                            verify(!/^(displayMode|showMetrics|backgroundBlur|blurAmount|alertDuration|encoderThreshold|networkThreshold)$|glow/i.test(key), key)
+                        }
+                    }
+                    verify(!findChild(settings, "githubReleases"))
+                }
+            }
+            verify(findChild(settings, "checkUpdates"))
+            verify(findChild(settings, "aboutBrand"))
+        }
+
+        function test_alertsPaused() {
+            const previous = api.settings
+            const settings = createTemporaryObject(settingsComponent, fixture)
+            verify(settings)
+            try {
+                api.settings = Object.assign({}, previous, {values:Object.assign({}, previous.values,
+                    {panelMode:2,storage:true,storageWarningPercent:10})})
+                settings.openPage(Lookout.Settings.AlertsPage)
+                tryVerify(() => findChild(settings,"setting_alertsPaused")?.visible)
+                for (const width of [600,1128]) {
+                    settings.width = width
+                    wait(0)
+                    if (snapshotDirectory) {
+                        let saved = false
+                        const path = snapshotDirectory + "/alerts-off-" + width + ".png"
+                        verify(settings.grabToImage(result => { saved = result.saveToFile(path) }))
+                        tryVerify(() => saved)
+                    }
+                }
+                mouseClick(findChild(findChild(settings,"setting_alert0"),"alertPreview"))
+                compare(api.lastAction,"previewAlert")
+                compare(api.lastValue,0)
+                mouseClick(findChild(findChild(settings,"setting_resumeAlerts"),"settingLink"))
+                compare(settings.page,Lookout.Settings.OverlayPage)
+                verify(findChild(settings,"setting_panelMode"))
+                settings.openPage(Lookout.Settings.AlertsPage)
+                api.settings = Object.assign({}, api.settings, {values:Object.assign({}, api.settings.values,{panelMode:0})})
+                tryVerify(() => !findChild(settings,"setting_alertsPaused").visible)
+                compare(settings.values.storage,true)
+                compare(settings.values.storageWarningPercent,10)
+            } finally {
+                api.settings = previous
+            }
+        }
+
         function test_settingsPages() {
             const settings = createTemporaryObject(settingsComponent, fixture)
             verify(settings)
@@ -442,6 +502,31 @@ Item {
                 mouseClick(findChild(control, "segment_" + index))
                 compare(api.lastKey, "hoverHideMode")
                 compare(api.lastValue, mode)
+            }
+        }
+        function test_hiddenPointerSettings() {
+            const previous = api.settings
+            const settings = createTemporaryObject(settingsComponent, fixture, {page: Lookout.Settings.OverlayPage})
+            const toggle = findChild(findChild(settings, "setting_hoverHiddenPointer"), "switchControl")
+            const mode = findChild(findChild(settings, "setting_hoverHideMode"), "segmentedControl")
+            verify(!toggle.enabled && !toggle.checked)
+            api.applyEdits = true
+            try {
+                mouseClick(findChild(mode, "segment_2"))
+                tryCompare(toggle, "enabled", true)
+                mouseClick(toggle)
+                tryVerify(() => api.settings.values.hoverHiddenPointer === true)
+                mouseClick(findChild(mode, "segment_0"))
+                tryCompare(toggle, "enabled", false)
+                verify(toggle.checked)
+                mouseClick(findChild(mode, "segment_1"))
+                tryCompare(toggle, "enabled", true)
+                verify(toggle.checked)
+                mouseClick(toggle)
+                tryVerify(() => api.settings.values.hoverHiddenPointer === false)
+            } finally {
+                api.applyEdits = false
+                api.settings = previous
             }
         }
         function test_wideAndCompactLayout() {

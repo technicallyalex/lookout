@@ -65,6 +65,8 @@ private:
  bool overlayBlocked_=false;
  QString hoveredCard_;
  QString panelUnderPointer(const QJsonObject &scene) const;
+ static QString hoverTarget(const QJsonObject &scene,QPoint screenPosition,const QString &previous,
+                            unsigned cursorFlags,bool cursorLocked,bool useHiddenPointer=false);
  static bool applyHoverVisibility(QJsonObject &scene,const QString &hoveredCard,bool hideAll);
  int attempts_=0;
  void launch();

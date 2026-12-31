@@ -14,6 +14,7 @@
 #include <QBoxLayout>
 #include <QGridLayout>
 #include <QElapsedTimer>
+#include <QDeadlineTimer>
 #include <QColor>
 #include <QJsonArray>
 #include "history-graphs.hpp"
@@ -84,6 +85,7 @@ private:
  void notify(const QString &, const QString &, bool critical = false, bool ongoing = false);
  void clearAlert(const QString &title);
  void syncActiveAlerts();
+ void restoreDismissedAlerts();
  void updateStorageAlert();
  double storageWarningPercent() const;
  void place(QWidget *window, const QString &prefix);
@@ -268,6 +270,8 @@ private:
  bool ready_ = false, alertActive_ = false, sessionNotice_=false, metricsVisible_=true;
  struct Alert { QString text; bool critical; bool ongoing = true; };
  QMap<QString,Alert> alerts_;
+ struct DismissedAlert { Alert alert; QDeadlineTimer reminder; };
+ QMap<QString,DismissedAlert> dismissedAlerts_;
  obs_output_t *lastStream_ = nullptr;
  int networkTotal_ = 0, networkDropped_ = 0;
  bool networkAlarm_ = false, reconnectAlarm_ = false;

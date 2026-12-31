@@ -18,7 +18,7 @@ switching pages. Narrow layouts offer section shortcuts and scrollable content.
 
 ## Layout and presentation
 
-- Panel visibility: Alerts only, Always visible or Disabled (including alerts).
+- **Panel visibility** defaults to **Alerts only**. Choose **Always** for continuous display or **Off** to disable panels and alerts.
 - **Panels → View → Show thumbnail** includes the live OBS program output at
   the same preferred size in Full and Minimal. Under **Panels → Sources**,
   position it above, below, or beside the metrics.
@@ -76,25 +76,27 @@ Card opacity controls surface transparency.
 
 ## Alerts
 
-The Alerts page groups messages under Recording storage, Encoder, and Stream
-connection. Each message has a description of its trigger and a named preview.
-Output changes can reveal the panels when an output starts or stops.
+Under **Recording drive**, **Warn at free space (%)** accepts 1–99% and defaults
+to 10%. Low free space triggers at or below this value while space remains.
+A full or unavailable drive triggers a critical alert.
 
-Storage warning must be greater than zero. Warning color starts at the selected
-free-space value and stays warning while any bytes remain. Zero free bytes is
-critical. Encoder and network alerts activate at their configured thresholds.
-Unavailable storage and stream reconnection are urgent.
+Under **Automatic alerts**, **Encoding lag** and **Stream connection** warn
+when OBS skips or drops at least 2% of frames in the latest sample.
+Stream disconnections also trigger a critical alert.
 
 Alert colors are applied to the affected readings, graph headers, notices,
 and warning indicators. Each theme provides contrasting warning and critical
 defaults. Overrides are saved by theme and light or dark appearance. Previews
 demonstrate the colors without changing measured values or generating real alerts.
 
-Alerts can be retained until dismissed. Dismiss current alerts is available in
-Alerts settings. Otherwise the configured duration applies to all alerts,
-including critical alerts. Recording, streaming and virtual-camera lifecycle
-changes can reveal the panel without a redundant session-update callout.
-The plugin never stops an OBS output automatically.
+**Dismiss live alerts** hides ongoing problems for 1 minute. Recovery cancels
+the reminder. A new problem appears immediately. Reconnection, stream error
+and output notices last 6 seconds. **Reveal panels on start or stop** covers
+recording, streaming, virtual camera and replay buffer.
+
+**Preview** runs for 10 seconds, including when **Panel visibility** is **Off**.
+Use **Stop preview** to end it early. **Show alert colors** opens the color
+controls. **Use theme colors** restores the current theme defaults.
 
 Disk checks run on a worker every ten seconds. Output-health/bitrate samples run
 every two seconds. Warnings rearm after recovery.
@@ -108,8 +110,12 @@ On hide, cards tumble, bounce against each other and the display edges, then
 fade out. Cards stay on the same capture-protected window during transitions.
 The live thumbnail uses its GPU texture on show and retains its final frame
 through the exit. Placement editing and capture-privacy changes take effect
-immediately. Desktop hover hiding uses the selected transition on the hovered
-card or on every card, depending on the Hide on hover setting.
+immediately. Hover hiding uses the selected transition on the hovered card or
+every card. A visible Windows cursor can trigger it in a borderless game, even
+when confined to the game window. **Use hidden Windows pointer** opts into
+hover when a game draws its own cursor but still moves the Windows pointer.
+Suppressed and point-locked cursors leave panels visible. A game that tracks
+its cursor independently of the Windows pointer needs a manual shortcut.
 
 ## Native OBS hotkeys
 

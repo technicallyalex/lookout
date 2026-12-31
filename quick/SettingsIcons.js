@@ -10,7 +10,7 @@ const sections = {
     "Alert colors":"palette", "OBS global shortcuts":"hotkeys"
 }
 const fields = {
-    panelMode:"show", hoverHideMode:"hide", showInCaptures:"capture", hiddenPanelsHelp:"about",
+    panelMode:"show", hoverHideMode:"hide", hoverHiddenPointer:"hide", showInCaptures:"capture", hiddenPanelsHelp:"about",
     panelTransition:"motion", textStats:"stats", iconVisibility:"layout", graphVisibility:"graphs",
     metricsPaused:"info", thumbnail:"thumbnail", thumbnailPosition:"anchor", showAlertIcon:"alerts",
     panelPresentation:"layout", panelDesign:"palette", logoTheme:"contrast", backgroundOpacity:"opacity",
@@ -20,7 +20,7 @@ const fields = {
     panelScale:"resize", customSizePercent:"ruler", offsetX:"width", offsetY:"height", panelWidth:"width",
     thumbnailWidth:"width", cardSpacing:"spacing", snapDistance:"ruler", snapCards:"magnet", snapScreen:"display",
     previewStatus:"play", storage:"storage", storageWarningPercent:"warning",
-    alert0:"warning", alert5:"critical", encoder:"encoder", network:"network", lifecycle:"power",
+    alertsPaused:"info", resumeAlerts:"show", alert0:"warning", alert5:"critical", encoder:"encoder", network:"network", lifecycle:"power",
     alertWarningColor:"warning", alertCriticalColor:"critical", previewAlertColor:"palette",
     resetAlertColors:"undo", shortcutStatus:"hotkeys",
     alertColorsOpen:"palette", panelOrderOpen:"layout"
